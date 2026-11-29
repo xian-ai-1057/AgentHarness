@@ -102,4 +102,3 @@ jobs:
       # 映像檔裡的指令要能啟動
       - name: Smoke test
         run: docker run --rm --entrypoint pyharness agent-harness:ci --help
-

@@ -29,15 +29,15 @@ function katexWoff2Only(): Plugin {
 }
 
 /**
- * PDF.js 顯示中文 PDF 需要的字元對照表（cmaps）與標準字型
- * （standard_fonts），讀 PDF 時才用網址載入（見 PdfViewer.tsx 的
+ * PDF.js 顯示中文 PDF 需要的字元對照表（cmaps）、標準字型（standard_fonts）、
+ * 影像解碼器（wasm）與色彩描述檔（iccs），讀 PDF 時才用網址載入（見 PdfViewer.tsx 的
  * PDFJS_ASSETS）。打包時複製到 pdfjs/ 底下，開發時直接從 node_modules 送出。
  */
 function pdfjsAssets(): Plugin {
   const root = dirname(
     createRequire(import.meta.url).resolve("pdfjs-dist/package.json"),
   );
-  const folders = ["cmaps", "standard_fonts"];
+  const folders = ["cmaps", "standard_fonts", "wasm", "iccs"];
   let outDir = "";
   return {
     name: "pdfjs-assets",

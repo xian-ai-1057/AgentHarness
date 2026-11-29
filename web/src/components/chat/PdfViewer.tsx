@@ -21,7 +21,7 @@ import {
   startPage,
 } from "./pdfHighlight.ts";
 
-/** cmaps 與標準字型的位置（打包時由 vite.config.ts 的 pdfjsAssets 複製）。 */
+/** cmaps、標準字型、wasm 與 iccs 的位置（打包時由 vite.config.ts 的 pdfjsAssets 複製）。 */
 const PDFJS_ASSETS = "/pdfjs/";
 /** 沒有頁碼或頁碼對不到時，頁數不超過這麼多才逐頁找引用。 */
 const SEARCH_ALL_PAGES = 400;
@@ -118,8 +118,9 @@ export function PdfViewer({
           cMapUrl: `${PDFJS_ASSETS}cmaps/`,
           cMapPacked: true,
           standardFontDataUrl: `${PDFJS_ASSETS}standard_fonts/`,
-          // 不用 eval 產生字型的繪圖程式（安全性；稍慢一點）。
-          isEvalSupported: false,
+          // JPEG 2000、JBIG2 影像的解碼器與 CMYK 色彩描述檔（pdf.js 5 起改成另外載入）。
+          wasmUrl: `${PDFJS_ASSETS}wasm/`,
+          iccUrl: `${PDFJS_ASSETS}iccs/`,
         });
         task = loading;
         const pdf = await loading.promise;
@@ -471,6 +472,7 @@ function PdfPage({
       const context = canvas.getContext("2d");
       if (!context) return;
       task = page.render({
+        canvas,
         canvasContext: context,
         viewport,
         transform: ratio === 1 ? undefined : [ratio, 0, 0, ratio, 0, 0],

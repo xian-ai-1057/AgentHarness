@@ -29,12 +29,12 @@ jobs:
     env:
       TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           # 要讀到之前的 tag，才能算出這次的發佈說明
           fetch-depth: 0
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         if: startsWith(github.ref_name, 'py-v')
         with:
           python-version: "3.12"
@@ -50,7 +50,7 @@ jobs:
           pip install build
           python -m build python --outdir dist
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         if: startsWith(github.ref_name, 'ts-v')
         with:
           node-version: 22

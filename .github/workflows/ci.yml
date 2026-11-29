@@ -102,3 +102,28 @@ jobs:
       # 映像檔裡的指令要能啟動
       - name: Smoke test
         run: docker run --rm --entrypoint pyharness agent-harness:ci --help
+
+  # Dependabot 的 patch／minor 更新：上面的檢查全部通過就自動 squash 合併，分支由 GitHub 自動刪除。
+  # major（群組 PR 裡只要有一項是 major 也算）不會自動合併，仍要人工看過破壞性變更再合併。
+  # 用 GITHUB_TOKEN 合併不會觸發 main 的 push workflow，下一次一般推送時才會在 main 上再跑。
+  dependabot-automerge:
+    name: Dependabot 自動合併（patch／minor）
+    needs: [typescript, python, docs, docker]
+    # 只在 Dependabot 開、最後一次推送也是 Dependabot 的 PR 上跑；被其他 workflow 用 workflow_call 呼叫時是 push 事件，會略過
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # 不 checkout PR 的程式碼，只讀 Dependabot 寫在 PR 上的更新資訊
+      - id: metadata
+        uses: dependabot/fetch-metadata@v3
+      # Docker 基底映像檔不自動合併：python:3.12 → 3.13 這類執行環境升級也被算成 minor
+      - name: 合併
+        if: contains(fromJSON('["version-update:semver-patch","version-update:semver-minor"]'), steps.metadata.outputs.update-type) && steps.metadata.outputs.package-ecosystem != 'docker'
+        run: gh pr merge --squash "$PR_URL"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

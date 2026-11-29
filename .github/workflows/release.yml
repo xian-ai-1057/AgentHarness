@@ -20,6 +20,11 @@ concurrency:
 jobs:
   ci:
     uses: ./.github/workflows/ci.yml
+    # 被呼叫的 workflow 權限不能超過這裡給的上限。ci.yml 的檢查 job 仍只有 contents: read；
+    # 要寫入權限的只有 Dependabot 自動合併那個 job，它在 push 事件會略過，但上限要給夠，否則整個 workflow 無法啟動。
+    permissions:
+      contents: write
+      pull-requests: write
 
   release:
     needs: ci

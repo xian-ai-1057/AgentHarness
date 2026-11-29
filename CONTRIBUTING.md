@@ -104,6 +104,10 @@ ruff format --check .  # ruff format . 可以自動修正
 pytest
 ```
 
+CI 另外會建置 `docs/` 的文件網站與 Docker 主映像檔（不推送），並在映像檔裡跑
+`pyharness --help`。改了 `docker/sandbox.Dockerfile` 時 CI 不會建它（太久），請在本機
+`docker compose build` 確認。
+
 只改了一小部分時，可以先只跑相關的測試（例如
 `npx vitest run tests/web/chat-helpers.test.ts`、`pytest tests/test_knowledge.py`），
 送出前再跑一次完整的。
@@ -164,6 +168,27 @@ npm run dev
 4. 改了前端的 PR 和別的 PR 同時合併時，`python/src/harness/web/static/` 一定
    會衝突。解法是把 `main` 合併進來、重新 `npm run build`、提交新的打包結果。
 5. 維護者 review 後可能會請你修改，修改直接推到同一個分支就好。
+
+## 發佈新版本
+
+TypeScript 版與 Python 版各自有版本號，各自發佈。由維護者執行：
+
+1. 開一個 PR，把版本號改成新版本：Python 版改 `python/pyproject.toml` 的
+   `version`，TypeScript 版改 `package.json` 的 `version`（並執行 `npm install`
+   更新 `package-lock.json`）。合併到 `main`。
+2. 在合併後的 `main` 上打 tag 並推送，前綴決定發佈哪一個版本：
+
+   ```bash
+   git tag py-v0.12.0 && git push origin py-v0.12.0   # Python 版
+   git tag ts-v0.3.0  && git push origin ts-v0.3.0    # TypeScript 版
+   ```
+
+3. [Release workflow](.github/workflows/release.yml) 會先跑完整的 CI，確認 tag 和
+   版本號一致，再建立 GitHub Release：Python 版附 wheel 與 sdist，TypeScript 版附
+   `npm pack` 的 `.tgz`，發佈說明依上一個同前綴 tag 之後合併的 PR 自動產生。
+
+版本號依 [Semantic Versioning](https://semver.org/lang/zh-TW/)：不相容的變更加
+major（1.0 之前改加 minor），新功能加 minor，修正加 patch。
 
 ## 行為準則
 

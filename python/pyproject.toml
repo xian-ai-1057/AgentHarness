@@ -14,14 +14,14 @@ requires-python = ">=3.11"
 dependencies = [
     # 網頁版（pyharness web）的伺服器；litellm 本身也需要它。
     "aiohttp>=3.9",
-    "litellm>=1.60",
-    "pydantic>=2.6",
-    "pyyaml>=6.0",
+    "litellm>=1.111.0",
+    "pydantic>=2.14.4",
+    "pyyaml>=6.0.4",
 ]
 
 [project.optional-dependencies]
 # 讓知識庫可以讀取 PDF。
-pdf = ["pypdf>=4"]
+pdf = ["pypdf>=7.1.1"]
 # 加速知識庫的語意檢索（片段很多時建議安裝）。
 vectors = ["numpy>=1.26"]
 # 連接 MCP 伺服器（harness.yaml 的 mcpServers）。
@@ -31,7 +31,7 @@ dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
     "pytest-cov>=5.0",
-    "ruff>=0.6",
+    "ruff>=0.17.6",
 ]
 
 [project.scripts]

@@ -11,7 +11,7 @@
 # Node 套件（pptxgenjs、docx 等）先在 Node 的映像檔裡裝好，再整包複製過去。
 # p5 給 algorithmic-art 內嵌進 HTML；@modelcontextprotocol/*、express、zod、
 # typescript、tsx 讓 mcp-builder 在沙盒裡編譯、測試 MCP 伺服器。
-FROM node:22-bookworm-slim AS node
+FROM node:26-bookworm-slim AS node
 RUN npm install -g --no-fund --no-audit \
       pptxgenjs@4 docx@9 pdf-lib@1 pdfjs-dist@6 \
       react-icons@5 react@19 react-dom@19 sharp@0.35 \
@@ -28,7 +28,7 @@ RUN npm install -g --no-fund --no-audit \
 # @swc/core 固定在 1.15：1.16 起原生模組要先解壓到可執行的快取資料夾，
 # 沙盒的 /tmp 不能執行程式、其他地方又是唯讀，會載入失敗。packageExports
 # 讓 Parcel 認得新版 Radix UI 用 package.json exports 宣告的子路徑。
-FROM node:22-bookworm-slim AS webapp
+FROM node:26-bookworm-slim AS webapp
 RUN npm install -g --no-fund --no-audit pnpm@9 && npm cache clean --force
 COPY python/src/harness/builtin/skills/web-artifacts-builder/scripts /tmp/wab
 WORKDIR /opt

@@ -1,0 +1,81 @@
+# 推送版本 tag 時建立 GitHub Release。兩個版本各自發佈，tag 前綴決定是哪一個：
+#
+#   py-v0.11.0  Python 版（版本號要等於 python/pyproject.toml），附上 wheel 與 sdist
+#   ts-v0.2.0   TypeScript 版（版本號要等於 package.json），附上 npm pack 的 .tgz
+#
+# 發佈前會先跑完整的 CI（ci.yml）。步驟見 CONTRIBUTING.md 的「發佈新版本」。
+name: Release
+
+on:
+  push:
+    tags: ["py-v*", "ts-v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # 要讀到之前的 tag，才能算出這次的發佈說明
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v6
+        if: startsWith(github.ref_name, 'py-v')
+        with:
+          python-version: "3.12"
+
+      - name: Python 版：確認版本號並打包
+        if: startsWith(github.ref_name, 'py-v')
+        run: |
+          version=$(python -c "import tomllib; print(tomllib.load(open('python/pyproject.toml','rb'))['project']['version'])")
+          if [ "py-v$version" != "$TAG" ]; then
+            echo "::error::tag $TAG 和 python/pyproject.toml 的版本 $version 不一致"
+            exit 1
+          fi
+          pip install build
+          python -m build python --outdir dist
+
+      - uses: actions/setup-node@v5
+        if: startsWith(github.ref_name, 'ts-v')
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: TypeScript 版：確認版本號並打包
+        if: startsWith(github.ref_name, 'ts-v')
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "ts-v$version" != "$TAG" ]; then
+            echo "::error::tag $TAG 和 package.json 的版本 $version 不一致"
+            exit 1
+          fi
+          # npm ci 會經由 prepare 執行 npm run build
+          npm ci
+          mkdir dist
+          npm pack --pack-destination dist
+
+      - name: 建立 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 發佈說明從上一個同前綴的 tag 算起，兩個版本的變更不會混在一起
+          prefix=${TAG%%-v*}-v
+          previous=$(git tag --list "${prefix}*" --sort=-v:refname | grep -vx "$TAG" | head -n 1 || true)
+          args=(--title "$TAG" --generate-notes --verify-tag)
+          if [ -n "$previous" ]; then args+=(--notes-start-tag "$previous"); fi
+          gh release create "$TAG" dist/* "${args[@]}"

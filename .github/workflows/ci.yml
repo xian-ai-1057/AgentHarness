@@ -7,6 +7,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # release.yml 發佈前先呼叫這份
+  workflow_call:
 
 # 同一個 PR 連續推送時，取消舊的那次，只跑最新的。
 concurrency:
@@ -63,3 +65,41 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest
+
+  docs:
+    name: 文件網站（VitePress 建置）
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: docs
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - run: npm ci
+      # 壞掉的連結或語法錯誤會讓 build 失敗，不用等到 Vercel 部署才發現
+      - run: npm run build
+
+  docker:
+    name: Docker 映像檔（只建置，不推送）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      # 只建 docker compose 的主映像檔；沙盒映像檔（docker/sandbox.Dockerfile）裝了
+      # LibreOffice 等大型套件，建置很久，改到它時請在本機 docker compose build 確認。
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: agent-harness:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # 映像檔裡的指令要能啟動
+      - name: Smoke test
+        run: docker run --rm --entrypoint pyharness agent-harness:ci --help
+

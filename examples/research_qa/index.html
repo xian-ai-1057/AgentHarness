@@ -1,0 +1,539 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>主題研究問答</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#f5f7fa; --card:#fff; --raised:#eceff4;
+  --line:rgba(17,24,39,.08); --line-2:rgba(17,24,39,.14);
+  --t1:#111827; --t2:#4b5565; --t3:#6b7487;
+  --accent:#0f6cbd; --accent-ink:#0b5aa0; --accent-soft:#e8f1fb;
+  --warn:#9a5b00; --danger:#b42318;
+  --ease:cubic-bezier(.22,1,.36,1);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{font-family:Inter,'Noto Sans TC',sans-serif;font-size:14px;line-height:20px;color:var(--t1);background:var(--bg);font-feature-settings:'tnum'}
+.mono{font-family:'JetBrains Mono',monospace;font-size:12px;line-height:16px}
+.meta-s{font-size:12px;line-height:16px;color:var(--t3)}
+svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+button,input,textarea{font:inherit;color:inherit}
+button{background:none;border:0;cursor:pointer}
+button:focus-visible,input:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[hidden]{display:none!important}
+
+.top{height:56px;display:flex;align-items:center;gap:12px;padding:0 24px;background:var(--card);border-bottom:1px solid var(--line)}
+.mark{width:20px;height:20px;border-radius:5px;background:var(--accent);display:flex;align-items:center;justify-content:center}
+.mark span{width:8px;height:8px;border:2px solid #fff;border-radius:2px}
+.brand{font-size:16px;font-weight:500}
+
+.page{padding:16px 24px 24px;height:calc(100% - 56px);display:flex;flex-direction:column;gap:16px;min-height:600px}
+.ph{display:flex;align-items:center;gap:12px;min-height:36px}
+.ph h1{font-size:20px;line-height:28px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ph .sp{flex:1}
+.btn{white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:8px;height:36px;padding:0 16px;border-radius:8px;border:1px solid var(--line-2);background:var(--card);font-weight:500;color:var(--t1);transition:background-color .15s var(--ease),border-color .15s var(--ease)}
+.btn:hover:not(:disabled){background:var(--bg)}
+.btn:active:not(:disabled){transform:scale(.98)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.busy:disabled{opacity:1;background:var(--accent-soft);border-color:var(--accent-soft);color:var(--accent-ink)}
+.btn.busy svg{animation:spin 1s linear infinite}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.pri:hover:not(:disabled){background:var(--accent-ink)}
+.btn.sm{height:28px;padding:0 10px;font-size:13px}
+
+.grid{flex:1;display:grid;grid-template-columns:360px minmax(0,1fr) 340px;background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden;min-height:0}
+.col{display:flex;flex-direction:column;min-height:0}
+.col+.col{border-left:1px solid var(--line)}
+.ch{height:48px;flex:none;display:flex;align-items:center;gap:8px;padding:0 20px;border-bottom:1px solid var(--line);font-weight:500}
+.ch .sp{flex:1}
+.ch .mono{color:var(--t3);font-weight:400}
+.scroll{flex:1;overflow:auto;min-height:0}
+
+.setup{padding:16px 20px}
+.group+.group{margin-top:20px}
+.lbl{display:flex;align-items:center;gap:8px;margin-bottom:8px;color:var(--t2);font-weight:500}
+.lbl .sp{flex:1}
+.lbl .meta-s,.lbl .mono{font-weight:400}
+.textlink{color:var(--accent-ink);font-weight:500;display:inline-flex;align-items:center;gap:4px}
+.input{width:100%;height:40px;padding:0 12px;border:1px solid var(--line-2);border-radius:8px;background:var(--card)}
+.input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(15,108,189,.12)}
+.rows{display:flex;flex-direction:column;gap:4px}
+.row{height:32px;display:flex;align-items:center;gap:8px;padding:0 4px 0 8px;border-radius:8px;background:var(--bg)}
+.row .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .n{width:16px;color:var(--t3);text-align:center;flex:none}
+.row input{flex:1;min-width:0;height:28px;border:0;background:transparent;padding:0 4px;border-radius:6px}
+.row input:focus{outline:none;background:var(--card);box-shadow:inset 0 0 0 1px var(--accent)}
+.row .ic{color:var(--t3);width:24px;height:24px;display:flex;align-items:center;justify-content:center;border-radius:6px;flex:none}
+.row .ic:hover{background:var(--raised);color:var(--t1)}
+.add{width:100%;height:32px;display:flex;align-items:center;gap:8px;padding:0 8px;border-radius:8px;border:1px dashed var(--line-2);color:var(--t2);transition:background-color .15s var(--ease),border-color .15s var(--ease)}
+.add:hover,.add.drag{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-ink)}
+.style-box{border:1px solid var(--line-2);border-radius:8px;padding:8px 12px;color:var(--t2);font-size:13px;line-height:20px;white-space:pre-line;max-height:78px;overflow:hidden}
+.foot{flex:none;padding:16px 20px 20px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px;position:relative}
+.foot .act{display:flex;gap:8px}
+.foot .act .btn.pri{flex:1;height:44px}
+.foot .act .stop{height:44px;width:44px;padding:0}
+.hint{display:flex;gap:4px;align-items:center}
+.pop{position:absolute;left:20px;right:20px;bottom:76px;background:var(--card);border:1px solid var(--line-2);border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.08);padding:16px;display:flex;flex-direction:column;gap:12px}
+.pop label{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.pop input{width:72px;height:32px;border:1px solid var(--line-2);border-radius:8px;padding:0 8px;text-align:right}
+
+.answers{padding:0 24px}
+.empty{margin:auto;max-width:320px;text-align:center;color:var(--t3);padding:48px 0}
+.empty b{display:block;color:var(--t1);font-weight:500;margin-bottom:4px;font-size:15px}
+.ans{padding:20px 0;border-bottom:1px solid var(--line)}
+.ans:last-child{border-bottom:0}
+.q{display:flex;gap:12px;align-items:baseline}
+.q .no{color:var(--accent-ink);font-weight:500;width:20px;flex:none}
+.q .qt{font-size:15px;line-height:22px;font-weight:500}
+.a{margin:8px 0 0 32px;line-height:22px}
+.a ul{padding-left:16px;margin-top:4px}
+.a li+li{margin-top:2px}
+.c{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;margin:0 1px;border-radius:4px;background:var(--raised);color:var(--t2);font:500 11px/16px 'JetBrains Mono',monospace;vertical-align:1px;transition:background-color .15s var(--ease),color .15s var(--ease)}
+button.c:hover,.c.on{background:var(--accent);color:#fff}
+.am{margin:12px 0 0 32px;display:flex;align-items:center;gap:16px;color:var(--t3);font-size:12px}
+.am button{display:inline-flex;align-items:center;gap:4px;color:var(--t3);font-size:12px}
+.am button:hover{color:var(--t1)}
+.note{margin:8px 0 0 32px;color:var(--warn);display:flex;gap:8px;align-items:flex-start;font-size:13px}
+.note svg{margin-top:2px}
+.note.err{color:var(--danger)}
+.status{margin:8px 0 0 32px;color:var(--t3);display:flex;flex-direction:column;gap:4px}
+.status div{display:flex;gap:8px;align-items:center}
+.status .now{color:var(--t1)}
+.status .now svg{color:var(--accent);animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+.filters{display:flex;gap:4px;padding:12px 20px 0;flex:none}
+.filters button{height:28px;padding:0 10px;display:inline-flex;align-items:center;border-radius:6px;color:var(--t2);font-size:13px}
+.filters button.on{background:var(--raised);color:var(--t1);font-weight:500}
+.srcs{padding:12px;display:flex;flex-direction:column;gap:2px}
+.src{display:flex;gap:12px;padding:10px 8px;border-radius:8px;text-align:left;width:100%;transition:background-color .15s var(--ease)}
+.src:hover{background:var(--bg)}
+.src .c{margin-top:2px;flex:none}
+.src .body{flex:1;min-width:0}
+.src .st{font-weight:500;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
+.src .sm{margin-top:2px;display:flex;gap:8px;white-space:nowrap;overflow:hidden}
+.src.on{background:var(--accent-soft);box-shadow:inset 0 0 0 1px rgba(15,108,189,.25)}
+.quote{margin-top:8px;padding-left:12px;border-left:2px solid var(--accent);color:var(--t2);font-size:13px;line-height:20px}
+.open{margin-top:8px;color:var(--accent-ink);font-size:13px;display:inline-flex;gap:4px;align-items:center;text-decoration:none}
+.srcs .empty{padding:32px 0}
+
+.scrim{position:fixed;inset:0;background:rgba(17,24,39,.32);display:flex;align-items:center;justify-content:center;padding:24px}
+.dialog{width:960px;max-width:100%;background:var(--card);border-radius:16px;box-shadow:0 8px 24px rgba(0,0,0,.08);overflow:hidden}
+.dh{height:60px;display:flex;align-items:center;gap:12px;padding:0 24px;border-bottom:1px solid var(--line)}
+.dh h2{font-size:16px;font-weight:500}
+.dh .sp{flex:1}
+.dh .x{color:var(--t3);width:32px;height:32px;display:flex;align-items:center;justify-content:center;border-radius:8px}
+.dh .x:hover{background:var(--bg);color:var(--t1)}
+.db{display:grid;grid-template-columns:1fr 340px}
+.editor{padding:20px 24px}
+.editor textarea{width:100%;height:220px;resize:vertical;border:1px solid var(--line-2);border-radius:8px;padding:16px;line-height:24px}
+.editor textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(15,108,189,.12)}
+.edm{display:flex;justify-content:space-between;margin-top:8px}
+.presets{display:flex;gap:8px;align-items:center;margin-top:16px;flex-wrap:wrap}
+.chip{height:28px;padding:0 10px;display:inline-flex;align-items:center;border:1px solid var(--line-2);border-radius:6px;font-size:13px;color:var(--t2)}
+.chip:hover{background:var(--bg);color:var(--t1)}
+.side{border-left:1px solid var(--line);padding:20px;background:var(--bg)}
+.side h3{font-size:13px;font-weight:500;color:var(--t2);margin-bottom:12px;display:flex;align-items:center;gap:8px}
+.side h3 .sp{flex:1}
+.schema{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 16px;font:400 12px/20px 'JetBrains Mono',monospace;color:var(--t2);white-space:pre}
+.schema .k{color:var(--t1)}
+.schema .t{color:var(--accent-ink)}
+.map{display:flex;flex-direction:column;gap:8px;margin-top:16px}
+.map div{display:flex;gap:12px;font-size:13px;color:var(--t2)}
+.map .mono{width:64px;flex:none;color:var(--t1);line-height:20px}
+.lock-note{margin-top:16px;padding-top:16px;border-top:1px solid var(--line);font-size:12px;line-height:18px;color:var(--t3)}
+.df{height:68px;display:flex;align-items:center;gap:8px;padding:0 24px;border-top:1px solid var(--line)}
+.df .sp{flex:1}
+.df .reset{color:var(--t2);display:inline-flex;gap:8px;align-items:center}
+.df .reset:hover{color:var(--t1)}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--t1);color:#fff;padding:8px 16px;border-radius:8px;font-size:13px}
+
+@media (max-width:1100px){
+  .page{height:auto}
+  .grid{grid-template-columns:1fr}
+  .col+.col{border-left:0;border-top:1px solid var(--line)}
+  .scroll{overflow:visible}
+  .db{grid-template-columns:1fr}
+  .side{border-left:0;border-top:1px solid var(--line)}
+}
+</style>
+</head>
+<body>
+<header class="top"><div class="mark"><span></span></div><div class="brand">主題研究問答</div></header>
+
+<main class="page">
+  <div class="ph">
+    <h1 id="title">新研究</h1>
+    <div class="sp"></div>
+    <button class="btn" id="export" disabled><i data-i="download"></i>匯出 Word</button>
+  </div>
+
+  <div class="grid">
+    <section class="col">
+      <div class="ch">設定</div>
+      <div class="scroll setup">
+        <div class="group">
+          <label class="lbl" for="topic">研究主題</label>
+          <input class="input" id="topic" placeholder="例如：銀行導入生成式 AI 客服的現況與監理要求" maxlength="300">
+        </div>
+        <div class="group">
+          <div class="lbl">參考檔案<span class="sp"></span><span class="meta-s">選填</span></div>
+          <div class="rows" id="files"></div>
+          <input type="file" id="picker" multiple accept=".pdf,.docx,.pptx,.xlsx,.md,.txt" hidden>
+        </div>
+        <div class="group">
+          <div class="lbl">問題<span class="sp"></span><span class="mono" id="qcount"></span></div>
+          <div class="rows" id="questions"></div>
+        </div>
+        <div class="group">
+          <div class="lbl">回答風格<span class="sp"></span><button class="textlink" id="edit-style"><i data-i="pencil"></i>編輯</button></div>
+          <div class="style-box" id="style-box"></div>
+        </div>
+      </div>
+      <div class="foot">
+        <div class="pop" id="pop" hidden>
+          <label>每題搜尋幾筆<input type="number" id="max-results" min="1" max="20"></label>
+          <label>讀取全文的篇數<input type="number" id="fetch-count" min="0" max="5"></label>
+        </div>
+        <div class="act">
+          <button class="btn pri" id="start"><i data-i="play"></i>開始研究</button>
+          <button class="btn stop" id="stop" title="停止" hidden><i data-i="square"></i></button>
+        </div>
+        <div class="hint meta-s"><span id="hint"></span>·<button class="textlink" id="tune" style="font-size:12px">調整</button></div>
+      </div>
+    </section>
+
+    <section class="col">
+      <div class="ch">回答<span class="sp"></span><span class="mono" id="progress"></span></div>
+      <div class="scroll" id="answers-wrap"><div class="answers" id="answers"></div></div>
+    </section>
+
+    <section class="col">
+      <div class="ch">來源<span class="sp"></span><span class="mono" id="scount"></span></div>
+      <div class="filters" id="filters"></div>
+      <div class="scroll"><div class="srcs" id="sources"></div></div>
+    </section>
+  </div>
+</main>
+
+<div class="scrim" id="dialog" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
+    <div class="dh"><h2 id="dlg-title">回答風格</h2><span class="sp"></span><button class="x" id="dlg-close" aria-label="關閉"><i data-i="x"></i></button></div>
+    <div class="db">
+      <div class="editor">
+        <label class="lbl" for="style-text">風格說明<span class="sp"></span><span class="meta-s">語氣、長度、用詞，可自由修改</span></label>
+        <textarea id="style-text" maxlength="2000"></textarea>
+        <div class="edm meta-s"><span id="style-state"></span><span class="mono" id="style-len"></span></div>
+        <div class="presets" id="presets"><span class="meta-s">快速套用</span></div>
+      </div>
+      <aside class="side">
+        <h3><i data-i="lock"></i>輸出格式<span class="sp"></span><span class="meta-s" style="font-weight:400">固定，不能修改</span></h3>
+        <div class="schema">{
+  <span class="k">"summary"</span>: <span class="t">string</span>,
+  <span class="k">"points"</span>: [{
+    <span class="k">"text"</span>: <span class="t">string</span>,
+    <span class="k">"sources"</span>: [<span class="t">integer</span>]
+  }],
+  <span class="k">"missing"</span>: [<span class="t">string</span>]
+}</div>
+        <div class="map">
+          <div><span class="mono">summary</span><span>回答的第一句結論</span></div>
+          <div><span class="mono">points</span><span>重點與引用編號</span></div>
+          <div><span class="mono">missing</span><span>來源不足的提醒</span></div>
+        </div>
+        <div class="lock-note">模型輸出不符合格式時，服務會自動重試一次，仍失敗才顯示錯誤</div>
+      </aside>
+    </div>
+    <div class="df">
+      <button class="reset" id="style-reset"><i data-i="rotate"></i>還原預設</button>
+      <span class="sp"></span>
+      <button class="btn" id="style-cancel">取消</button>
+      <button class="btn pri" id="style-save">儲存</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const ICONS={
+  x:'<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  plus:'<path d="M5 12h14"/><path d="M12 5v14"/>',
+  upload:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
+  download:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
+  file:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+  pencil:'<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
+  rotate:'<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+  copy:'<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  loader:'<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
+  check:'<path d="M20 6 9 17l-5-5"/>',
+  play:'<polygon points="7 4 19 12 7 20 7 4"/>',
+  square:'<rect width="14" height="14" x="5" y="5" rx="2"/>',
+  alert:'<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
+  lock:'<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  external:'<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'
+};
+const icon=n=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]}</svg>`;
+const hydrate=root=>root.querySelectorAll('i[data-i]').forEach(el=>{el.outerHTML=icon(el.dataset.i)});
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=id=>document.getElementById(id);
+
+const DEFAULT_STYLE='語氣正式、精簡，先講結論再補充細節，每個重點不超過兩句話。';
+const PRESETS={
+  '精簡條列':'語氣中性、精簡。\n只列重點，每點一句話，不要開場白。',
+  '詳細說明':'語氣正式、完整。\n每個重點說明背景、做法與影響，可以多寫幾句。\n專有名詞第一次出現時附上英文。',
+  '給主管的摘要':'語氣正式、精簡，適合放進給主管看的內部簡報。\n先講結論，再補充細節。\n每個重點不超過兩句話。'
+};
+const STORE='research-qa';
+
+const state={
+  topic:'', files:[], questions:[''], style:DEFAULT_STYLE, maxResults:8, fetchCount:3,
+  results:[],        // 每題：{status, steps, answer, local:{n:globalId}, error, question}
+  sources:[],        // 全部來源：{id, key, kind, title, url, location, excerpt, qs:Set}
+  byKey:new Map(), filter:'all', active:null, running:false, current:null, controller:null
+};
+
+function load(){
+  try{
+    const saved=JSON.parse(localStorage.getItem(STORE)||'{}');
+    Object.assign(state,{
+      topic:saved.topic??'', questions:saved.questions?.length?saved.questions:[''],
+      style:saved.style||DEFAULT_STYLE, maxResults:saved.maxResults||8,
+      fetchCount:saved.fetchCount??3
+    });
+  }catch{}
+}
+function save(){
+  try{localStorage.setItem(STORE,JSON.stringify({topic:state.topic,questions:state.questions,style:state.style,maxResults:state.maxResults,fetchCount:state.fetchCount}))}catch{}
+}
+function toast(text){
+  const el=document.createElement('div');el.className='toast';el.textContent=text;
+  document.body.append(el);setTimeout(()=>el.remove(),1800);
+}
+
+/* ---------- 左欄 ---------- */
+function renderFiles(){
+  const rows=state.files.map((f,i)=>`<div class="row">${icon('file')}<span class="t" title="${esc(f.name)}">${esc(f.name)}</span><span class="meta-s">${sizeOf(f.size)}</span><button class="ic" data-rm-file="${i}" aria-label="移除 ${esc(f.name)}">${icon('x')}</button></div>`).join('');
+  $('files').innerHTML=rows+`<button class="add" id="upload">${icon('upload')}上傳 PDF、Word、PPT 或 Excel</button>`;
+}
+function sizeOf(bytes){return bytes>=1048576?(bytes/1048576).toFixed(1)+' MB':Math.max(1,Math.round(bytes/1024))+' KB'}
+function addFiles(list){
+  for(const f of list){
+    if(!/\.(pdf|docx|pptx|xlsx|md|txt)$/i.test(f.name)){toast(`${f.name} 的格式不支援`);continue}
+    if(!state.files.some(x=>x.name===f.name&&x.size===f.size)) state.files.push(f);
+  }
+  renderFiles();
+}
+function renderQuestions(focus){
+  $('questions').innerHTML=state.questions.map((q,i)=>`<div class="row"><span class="n mono">${i+1}</span><input value="${esc(q)}" data-q="${i}" placeholder="輸入要回答的問題" maxlength="500" aria-label="問題 ${i+1}"><button class="ic" data-rm-q="${i}" aria-label="刪除問題 ${i+1}">${icon('x')}</button></div>`).join('')
+    +`<button class="add" id="add-q">${icon('plus')}新增問題</button>`;
+  $('qcount').textContent=state.questions.filter(q=>q.trim()).length||'';
+  if(focus!=null) $('questions').querySelector(`[data-q="${focus}"]`)?.focus();
+}
+function renderStyle(){$('style-box').textContent=state.style}
+function renderFoot(){
+  const n=state.questions.filter(q=>q.trim()).length;
+  const start=$('start');
+  if(state.running){
+    start.innerHTML=`${icon('loader')}研究中，第 ${state.current+1} 題`;start.disabled=true;start.classList.add('busy');$('stop').hidden=false;
+  }else{
+    start.innerHTML=`${icon('play')}開始研究`;start.disabled=!n;start.classList.remove('busy');$('stop').hidden=true;
+  }
+  $('hint').textContent=`每題搜尋 ${state.maxResults} 筆、讀 ${state.fetchCount} 篇全文`;
+  $('title').textContent=state.topic.trim()||'新研究';
+}
+
+/* ---------- 中欄 ---------- */
+function cite(id){return `<button class="c${state.active===id?' on':''}" data-cite="${id}" aria-label="來源 ${id}">${id}</button>`}
+function renderAnswers(){
+  const wrap=$('answers');
+  if(!state.results.length){
+    wrap.innerHTML=`<div class="empty"><b>還沒有回答</b>填好主題和問題後按「開始研究」，每一題會各自搜尋，再依找到的文件回答</div>`;
+  }else{
+    wrap.innerHTML=state.results.map((r,i)=>{
+      let body='';
+      if(r.status==='done'){
+        const a=r.answer, map=r.local;
+        const cites=ns=>ns.map(n=>map[n]).filter(Boolean).map(cite).join('');
+        body=`<div class="a">${esc(a.summary)}${a.points.length?`<ul>${a.points.map(p=>`<li>${esc(p.text)} ${cites(p.sources)}</li>`).join('')}</ul>`:''}</div>`
+          +a.missing.map(m=>`<div class="note">${icon('alert')}<span>${esc(m)}</span></div>`).join('')
+          +`<div class="am"><span>${Object.keys(map).length} 份來源</span><button data-rerun="${i}" ${state.running?'disabled':''}>${icon('rotate')}重新回答</button><button data-copy="${i}">${icon('copy')}複製</button></div>`;
+      }else if(r.status==='error'){
+        body=`<div class="note err">${icon('alert')}<span>${esc(r.error)}</span></div><div class="am"><button data-rerun="${i}" ${state.running?'disabled':''}>${icon('rotate')}再試一次</button></div>`;
+      }else if(r.status==='running'){
+        body=`<div class="status">${r.steps.map((s,j)=>j===r.steps.length-1?`<div class="now">${icon('loader')}${esc(s)}</div>`:`<div>${icon('check')}${esc(s)}</div>`).join('')}</div>`;
+      }else{
+        body=`<div class="status"><div>等待中</div></div>`;
+      }
+      return `<div class="ans"><div class="q"><span class="no mono">Q${i+1}</span><span class="qt">${esc(r.question)}</span></div>${body}</div>`;
+    }).join('');
+  }
+  const done=state.results.filter(r=>r.status==='done').length;
+  $('progress').textContent=state.results.length?`${done} / ${state.results.length}`:'';
+  $('export').disabled=!done;
+}
+
+/* ---------- 右欄 ---------- */
+function renderSources(){
+  const all=state.sources, web=all.filter(s=>s.kind==='web').length, file=all.length-web;
+  $('scount').textContent=all.length||'';
+  $('filters').innerHTML=all.length?[['all','全部'],['web',`網路 ${web}`],['file',`檔案 ${file}`]].map(([k,l])=>`<button class="${state.filter===k?'on':''}" data-filter="${k}">${l}</button>`).join(''):'';
+  const list=all.filter(s=>state.filter==='all'||s.kind===state.filter);
+  $('sources').innerHTML=list.length?list.map(s=>{
+    const on=state.active===s.id;
+    const where=s.kind==='web'?`<span class="mono">${esc(host(s.url))}</span>`:`<span>檔案${s.location?' · '+esc(s.location):''}</span>`;
+    const qs=[...s.qs].sort((a,b)=>a-b).map(q=>'Q'+(q+1)).join(' ');
+    return `<div class="src${on?' on':''}" data-src="${s.id}" role="button" tabindex="0"><span class="c${on?' on':''}">${s.id}</span><div class="body"><div class="st">${esc(s.title)}</div><div class="sm meta-s">${where}<span class="mono">${qs}</span></div>${on?`<div class="quote">${esc(s.excerpt)}</div>${s.url?`<a class="open" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${icon('external')}開啟原文</a>`:''}`:''}</div></div>`;
+  }).join(''):`<div class="empty">回答引用的網頁與檔案會列在這裡</div>`;
+}
+function host(url){try{return new URL(url).hostname.replace(/^www\./,'')}catch{return url}}
+function setActive(id){
+  state.active=state.active===id?null:id;
+  renderAnswers();renderSources();
+  if(state.active) document.querySelector(`[data-src="${id}"]`)?.scrollIntoView({block:'nearest',behavior:'smooth'});
+}
+
+/* ---------- 執行 ---------- */
+function registerSources(index,sources){
+  const local={};
+  for(const s of sources){
+    let g=state.byKey.get(s.key);
+    if(!g){g={...s,id:state.sources.length+1,qs:new Set()};state.sources.push(g);state.byKey.set(s.key,g)}
+    g.qs.add(index);local[s.n]=g.id;
+  }
+  return local;
+}
+function forgetQuestion(index){for(const s of state.sources) s.qs.delete(index)}
+
+async function research(indexes){
+  const questions=indexes.map(i=>state.results[i].question);
+  const body=new FormData();
+  body.append('request',JSON.stringify({topic:state.topic,questions,style:state.style,max_results:state.maxResults,fetch_count:state.fetchCount}));
+  for(const f of state.files) body.append('files',f,f.name);
+  state.running=true;state.controller=new AbortController();
+  indexes.forEach(i=>Object.assign(state.results[i],{status:'waiting',steps:[],answer:null,local:{},error:null}));
+  state.current=indexes[0];renderAll();
+  try{
+    const res=await fetch('research',{method:'POST',body,signal:state.controller.signal});
+    if(!res.ok){
+      const detail=(await res.json().catch(()=>({}))).detail||`伺服器回應 ${res.status}`;
+      indexes.forEach(i=>Object.assign(state.results[i],{status:'error',error:detail}));
+      return;
+    }
+    const reader=res.body.getReader(), dec=new TextDecoder();let buf='';
+    for(;;){
+      const {value,done}=await reader.read();if(done)break;
+      buf+=dec.decode(value,{stream:true});
+      let nl;while((nl=buf.indexOf('\n'))>=0){
+        const line=buf.slice(0,nl).trim();buf=buf.slice(nl+1);
+        if(line) handle(JSON.parse(line),indexes);
+      }
+    }
+  }catch(err){
+    const msg=err.name==='AbortError'?'已停止':'連不上伺服器';
+    indexes.forEach(i=>{const r=state.results[i];if(r.status!=='done')Object.assign(r,{status:'error',error:msg})});
+  }finally{
+    state.running=false;state.controller=null;
+    indexes.forEach(i=>{const r=state.results[i];if(r.status==='waiting'||r.status==='running')Object.assign(r,{status:'error',error:'沒有收到回答'})});
+    renderAll();
+  }
+}
+function handle(ev,indexes){
+  if(ev.type==='done')return;
+  const i=indexes[ev.index], r=state.results[i];
+  state.current=i;
+  if(ev.type==='progress'){r.status='running';r.steps.push(ev.message);renderAnswers();renderFoot();return}
+  if(ev.type==='answer'){forgetQuestion(i);Object.assign(r,{status:'done',answer:ev.answer,local:registerSources(i,ev.sources)})}
+  if(ev.type==='error')Object.assign(r,{status:'error',error:ev.message});
+  renderAll();
+}
+function start(){
+  const qs=state.questions.map(q=>q.trim()).filter(Boolean);
+  if(!qs.length)return;
+  state.results=qs.map(question=>({question,status:'waiting',steps:[],local:{}}));
+  state.sources=[];state.byKey=new Map();state.active=null;state.filter='all';
+  research(qs.map((_,i)=>i));
+}
+
+/* ---------- 匯出與複製 ---------- */
+function answerText(r){
+  const a=r.answer, map=r.local, refs=ns=>ns.map(n=>map[n]).filter(Boolean).map(n=>`[${n}]`).join('');
+  return [a.summary,...a.points.map(p=>`- ${p.text} ${refs(p.sources)}`.trimEnd()),...a.missing.map(m=>`（${m}）`)].join('\n');
+}
+function exportWord(){
+  const parts=state.results.map((r,i)=>`<h2>Q${i+1}　${esc(r.question)}</h2>`+(r.status==='done'?`<p>${esc(r.answer.summary)}</p><ul>${r.answer.points.map(p=>`<li>${esc(p.text)} ${p.sources.map(n=>r.local[n]).filter(Boolean).map(n=>`[${n}]`).join('')}</li>`).join('')}</ul>${r.answer.missing.map(m=>`<p style="color:#9a5b00">${esc(m)}</p>`).join('')}`:'<p>（沒有回答）</p>')).join('');
+  const refs=state.sources.map(s=>`<li>[${s.id}] ${esc(s.title)}${s.url?`　${esc(s.url)}`:s.location?`　${esc(s.location)}`:''}</li>`).join('');
+  const html=`<html><head><meta charset="utf-8"><title>${esc(state.topic)}</title></head><body style="font-family:'Microsoft JhengHei',sans-serif"><h1>${esc(state.topic||'研究結果')}</h1>${parts}<h2>來源</h2><ul>${refs}</ul></body></html>`;
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob(['﻿',html],{type:'application/msword'}));
+  a.download=`${(state.topic||'研究結果').slice(0,40)}.doc`;a.click();URL.revokeObjectURL(a.href);
+}
+
+/* ---------- 回答風格 ---------- */
+let styleDraft='';
+function openStyle(){
+  styleDraft=state.style;$('style-text').value=styleDraft;syncStyle();$('dialog').hidden=false;$('style-text').focus();
+}
+function closeStyle(){$('dialog').hidden=true;$('edit-style').focus()}
+function syncStyle(){
+  const v=$('style-text').value;
+  $('style-state').textContent=v!==state.style?'已修改，尚未儲存':'';
+  $('style-len').textContent=`${v.length} / 2000`;
+}
+
+/* ---------- 事件 ---------- */
+function renderAll(){renderFoot();renderAnswers();renderSources()}
+document.addEventListener('click',e=>{
+  if(e.target.closest('a'))return;
+  const t=e.target.closest('button,[data-src]');if(!t)return;
+  if(t.id==='upload')$('picker').click();
+  else if(t.dataset.rmFile!=null){state.files.splice(+t.dataset.rmFile,1);renderFiles()}
+  else if(t.id==='add-q'){state.questions.push('');save();renderQuestions(state.questions.length-1);renderFoot()}
+  else if(t.dataset.rmQ!=null){state.questions.splice(+t.dataset.rmQ,1);if(!state.questions.length)state.questions=[''];save();renderQuestions();renderFoot()}
+  else if(t.id==='start')start();
+  else if(t.id==='stop')state.controller?.abort();
+  else if(t.id==='tune')$('pop').hidden=!$('pop').hidden;
+  else if(t.dataset.cite)setActive(+t.dataset.cite);
+  else if(t.dataset.src)setActive(+t.dataset.src);
+  else if(t.dataset.filter){state.filter=t.dataset.filter;renderSources()}
+  else if(t.dataset.rerun!=null&&!state.running)research([+t.dataset.rerun]);
+  else if(t.dataset.copy!=null)navigator.clipboard?.writeText(answerText(state.results[+t.dataset.copy])).then(()=>toast('已複製'),()=>toast('無法複製'));
+  else if(t.id==='export')exportWord();
+  else if(t.id==='edit-style')openStyle();
+  else if(t.id==='dlg-close'||t.id==='style-cancel')closeStyle();
+  else if(t.id==='style-reset'){$('style-text').value=DEFAULT_STYLE;syncStyle()}
+  else if(t.id==='style-save'){state.style=$('style-text').value.trim()||DEFAULT_STYLE;save();renderStyle();closeStyle()}
+  else if(t.dataset.preset){$('style-text').value=PRESETS[t.dataset.preset];syncStyle()}
+});
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&!$('dialog').hidden)closeStyle();
+  if(e.key==='Escape'&&!$('pop').hidden)$('pop').hidden=true;
+  if(e.target.dataset?.q!=null&&e.key==='Enter'&&!e.isComposing){
+    e.preventDefault();const i=+e.target.dataset.q;state.questions.splice(i+1,0,'');save();renderQuestions(i+1);
+  }
+  if(e.target.dataset?.src&&(e.key==='Enter'||e.key===' ')){e.preventDefault();setActive(+e.target.dataset.src)}
+});
+document.addEventListener('input',e=>{
+  const t=e.target;
+  if(t.dataset.q!=null){state.questions[+t.dataset.q]=t.value;$('qcount').textContent=state.questions.filter(q=>q.trim()).length||'';save();renderFoot()}
+  else if(t.id==='topic'){state.topic=t.value;save();renderFoot()}
+  else if(t.id==='style-text')syncStyle();
+  else if(t.id==='max-results'){state.maxResults=Math.min(20,Math.max(1,+t.value||8));save();renderFoot()}
+  else if(t.id==='fetch-count'){state.fetchCount=Math.min(5,Math.max(0,+t.value||0));save();renderFoot()}
+});
+$('picker').addEventListener('change',e=>{addFiles(e.target.files);e.target.value=''});
+const filesBox=$('files');
+['dragenter','dragover'].forEach(n=>filesBox.addEventListener(n,e=>{e.preventDefault();$('upload')?.classList.add('drag')}));
+['dragleave','drop'].forEach(n=>filesBox.addEventListener(n,e=>{e.preventDefault();$('upload')?.classList.remove('drag')}));
+filesBox.addEventListener('drop',e=>addFiles(e.dataTransfer.files));
+
+load();
+hydrate(document);
+$('topic').value=state.topic;$('max-results').value=state.maxResults;$('fetch-count').value=state.fetchCount;
+$('presets').insertAdjacentHTML('beforeend',Object.keys(PRESETS).map(k=>`<button class="chip" data-preset="${k}">${k}</button>`).join(''));
+renderFiles();renderQuestions();renderStyle();renderAll();
+</script>
+</body>
+</html>

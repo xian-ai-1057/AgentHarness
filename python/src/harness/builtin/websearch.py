@@ -336,6 +336,25 @@ async def web_search(query: str, max_results: int = DEFAULT_RESULTS) -> str:
         query: 搜尋關鍵字，和在搜尋引擎輸入的一樣。
         max_results: 最多回傳幾筆（1 到 20）。
     """
+    results = await search(query, max_results)
+    return format_results(query.strip(), results)
+
+
+async def search(
+    query: str, max_results: int = DEFAULT_RESULTS
+) -> list[dict[str, str]]:
+    """和 web_search 相同，但回傳結構化的結果，給程式直接使用。
+
+    Args:
+        query: 搜尋關鍵字。
+        max_results: 最多回傳幾筆（1 到 20）。
+
+    Returns:
+        每筆有 title、url、snippet 的結果。
+
+    Raises:
+        tools.ToolError: 參數不合法、搜尋服務關閉或搜尋失敗。
+    """
     query = (query or "").strip()
     if not query:
         raise tools.ToolError("query 不能是空的")
@@ -367,4 +386,4 @@ async def web_search(query: str, max_results: int = DEFAULT_RESULTS) -> str:
         ) from error
     except (aiohttp.ClientError, json.JSONDecodeError, ValueError) as error:
         raise tools.ToolError(f"網頁搜尋失敗：{error}") from error
-    return format_results(query, results)
+    return results

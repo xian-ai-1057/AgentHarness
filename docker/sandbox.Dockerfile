@@ -43,7 +43,7 @@ RUN bash /tmp/wab/init-artifact.sh web-artifact \
  && pnpm install --no-frozen-lockfile \
  && pnpm store prune
 
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 # LibreOffice 讓網頁把 Word、PowerPoint 轉成 PDF 預覽（見
 # harness.web.office），xlsx skill 也用它重算公式。fonts-liberation 的字型

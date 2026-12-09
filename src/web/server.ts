@@ -307,7 +307,12 @@ function serveStatic(
     response.end("找不到網頁檔案，請先執行 npm run build");
     return;
   }
-  const target = resolve(directory, `.${normalize(decodeURI(pathname))}`);
+  // 編碼有誤的網址（例如落單的 %）當成找不到，照樣回 index.html。
+  let decoded = "/";
+  try {
+    decoded = decodeURI(pathname);
+  } catch {}
+  const target = resolve(directory, `.${normalize(decoded)}`);
   const inside = target === directory || target.startsWith(directory + sep);
   const file =
     inside && existsSync(target) && statSync(target).isFile() ? target : index;

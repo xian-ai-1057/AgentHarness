@@ -100,7 +100,7 @@ class TestMount:
     ):
         s = await site(
             script=[
-                conftest.tool_response(("web_search", {"query": "台新"})),
+                conftest.tool_response(("web_search", {"query": "天氣"})),
                 conftest.text_response("好"),
             ]
         )
@@ -131,7 +131,7 @@ class TestMount:
         assert "webiq" in toolsets(alice_project)
         assert "web_search" in alice_project["agents"][0]["tools"]
         result = s.model.requests[1]["messages"][-1]["content"]
-        assert result == f"台新|Bearer {KEY}"
+        assert result == f"天氣|Bearer {KEY}"
 
     async def test_groups_decide_who_can_use_the_server(self, site, search_url):
         s = await site()
@@ -223,7 +223,7 @@ class TestMount:
         s = await site(
             agent=agent,
             script=[
-                conftest.tool_response(("web_search", {"query": "台新"})),
+                conftest.tool_response(("web_search", {"query": "天氣"})),
                 conftest.text_response("好"),
             ],
         )
@@ -241,7 +241,7 @@ class TestMount:
         assert listed["servers"][0]["status"] == "connected"
         assert names.count("web_search") == 1
         result = s.model.requests[1]["messages"][-1]["content"]
-        assert result == f"台新|Bearer {KEY}"
+        assert result == f"天氣|Bearer {KEY}"
 
         await boss.api("DELETE", "/admin/mcp/webiq")
         tools = ws.project.agents["main"].tools

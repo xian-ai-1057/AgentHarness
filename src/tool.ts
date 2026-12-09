@@ -130,7 +130,8 @@ export function toToolSchema(target: Tool): ToolSchema {
 export function formatOutput(value: unknown): string {
   if (value === undefined || value === null || value === "") return NO_OUTPUT;
   if (typeof value === "string") return value;
-  return JSON.stringify(value);
+  // 函式、symbol 這類值 JSON.stringify 會回傳 undefined。
+  return JSON.stringify(value) ?? String(value);
 }
 
 function isZodSchema(value: unknown): value is z.ZodType {

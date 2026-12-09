@@ -29,7 +29,9 @@ tools: [files, shell, plan]
 
 ## 設計重點
 
-- **所有路徑都限制在專案資料夾裡**，`../` 或絕對路徑會被拒絕；搜尋會略過 `.git`、`node_modules`、`.harness`、`.venv` 等資料夾，也不跟著符號連結走。`.harness/secrets/`（網頁上設定的金鑰）一律不能存取。
+- **所有路徑都限制在專案資料夾裡**，`../` 或絕對路徑會被拒絕；搜尋會略過 `.git`、`node_modules`、`.harness`、`.venv` 等資料夾，也不跟著符號連結走。`.harness/secrets/`（網頁上設定的金鑰）一律不能存取，從 `.harness` 開始搜尋或換個大小寫也一樣。
+- **捷徑（symlink）不能拿來繞過上面的限制**：TypeScript 版會解析出實際位置，指到專案資料夾外面或金鑰資料夾的捷徑一律拒絕，指到專案資料夾裡面的可以照常使用；Python 版更嚴格，路徑上有捷徑就拒絕。
+- **`read_file`、`edit_file` 不讀超過 50 MB 的文字檔**，避免一次把整個檔案放進記憶體；這種檔案請用 `search_files` 或指令只取出需要的部分。
 - **`edit_file` 要求原文只出現一次**（或設定 `replace_all`），避免改錯地方；找不到或出現多次時，錯誤訊息會告訴模型怎麼修正。檔案原本的換行字元會保留。
 - **`run_command` 沒有標準輸入、有逾時**（預設 120 秒，最多 600 秒），輸出過長時保留頭尾，逾時或使用者中斷時會連同子行程一起終止。指令在專案資料夾裡執行，但指令本身能做的事不受限制，所以預設需要同意；要隔離執行 agent 寫的程式，改用 [`sandbox`](/advanced/sandbox)（要登入的網頁版一律改在沙盒執行）。指令拿不到 harness 的金鑰：環境變數裡名稱含 `KEY`、`SECRET`、`TOKEN`、`PASSWORD`、`PASSWD`、`CREDENTIAL`、`PRIVATE`、`AUTH` 的都會拿掉（參考 Codex 的做法），確實需要的寫在 `HARNESS_SHELL_KEEP_ENV`（逗號分隔，例如 `GH_TOKEN,NPM_TOKEN`）。
 - **`update_plan` 不存任何狀態**：每次傳入完整的步驟清單，最新一次呼叫就是目前的計畫，對話紀錄裡看得到、接續對話時也還在（同 Codex 的做法）。

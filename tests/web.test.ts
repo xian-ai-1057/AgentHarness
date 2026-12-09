@@ -490,6 +490,14 @@ describe("web：前端檔案", () => {
     expect(await rawGet(server, "/%2e%2e/secret.txt")).toBe("<p>app</p>");
   });
 
+  it("編碼有誤的網址當成找不到，回 index.html", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "index.html"), "<p>app</p>");
+    const { server } = await start({ static: dir });
+
+    expect(await rawGet(server, "/%E0%A4%A")).toBe("<p>app</p>");
+  });
+
   it("還沒打包前端時說明要先 build", async () => {
     const { server } = await start({ static: tempDir() });
 

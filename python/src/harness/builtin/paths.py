@@ -57,6 +57,10 @@ class LinkError(ValueError):
     """路徑上有捷徑（symlink）。"""
 
 
+class FileTooLargeError(ValueError):
+    """檔案太大，不讀進記憶體。"""
+
+
 @dataclasses.dataclass(frozen=True)
 class Entry:
     """資料夾裡的一個項目（不含捷徑）。
@@ -216,16 +220,30 @@ def read_text(
     path: str,
     newline: str | None = None,
     errors: str = "strict",
+    max_bytes: int | None = None,
 ) -> str:
     """讀取工作目錄裡的文字檔（UTF-8），路徑上的捷徑一律拒絕。
 
+    Args:
+        context: 這次 run 的環境資訊。
+        path: 相對於工作目錄的路徑。
+        newline: 換行的處理方式，同內建的 open。
+        errors: 解碼錯誤的處理方式，同內建的 open。
+        max_bytes: 檔案超過這個大小就不讀（避免整個放進記憶體）；None
+            表示不限制。
+
     Raises:
+        FileTooLargeError: 檔案超過 max_bytes。
         ValueError: 路徑不能存取，或不是一般的檔案。
         OSError: 檔案不存在、是資料夾等。
     """
     fd = open_path(context, path, READ_FLAGS)
     with os.fdopen(fd, encoding="utf-8", newline=newline, errors=errors) as f:
-        require_file(f.fileno(), path)
+        info = require_file(f.fileno(), path)
+        if max_bytes is not None and info.st_size > max_bytes:
+            raise FileTooLargeError(
+                f"{path} 超過 {max_bytes // 1_000_000} MB，太大了"
+            )
         return f.read()
 
 

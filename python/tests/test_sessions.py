@@ -60,3 +60,39 @@ def test_in_memory_session_writes_no_file(tmp_path, monkeypatch):
 
     assert session.path is None
     assert list(tmp_path.iterdir()) == []
+
+
+def test_load_skips_a_line_cut_off_mid_write(tmp_path):
+    session = sessions.create(tmp_path)
+    session.append({"role": "user", "content": "你好"})
+    with session.path.open("a", encoding="utf-8") as file:
+        file.write('{"role": "assistant", "conte')
+
+    restored = sessions.load(tmp_path, session.id)
+
+    assert restored.messages == [{"role": "user", "content": "你好"}]
+
+
+def test_append_after_a_cut_off_line_starts_on_a_new_line(tmp_path):
+    session = sessions.create(tmp_path)
+    session.append({"role": "user", "content": "一"})
+    with session.path.open("a", encoding="utf-8") as file:
+        file.write('{"role": "assistant", "conte')
+
+    sessions.load(tmp_path, session.id).append(
+        {"role": "user", "content": "二"}
+    )
+
+    contents = [
+        m["content"] for m in sessions.load(tmp_path, session.id).messages
+    ]
+    assert contents == ["一", "二"]
+
+
+def test_load_skips_lines_that_are_not_messages(tmp_path):
+    path = tmp_path / "20260101-000000-aaaaaa.jsonl"
+    path.write_text('[1, 2]\n{"role": "user", "content": "你好"}\n', "utf-8")
+
+    restored = sessions.load(tmp_path, "20260101-000000-aaaaaa")
+
+    assert restored.messages == [{"role": "user", "content": "你好"}]

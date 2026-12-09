@@ -13,12 +13,9 @@ import {
 } from "vitest";
 import { BUILTIN_TOOLSETS } from "../src/builtin/index.ts";
 import { updatePlanTool } from "../src/builtin/plan.ts";
-import {
-  clipMiddle,
-  commandEnvironment,
-  runCommandTool,
-} from "../src/builtin/shell.ts";
+import { clipMiddle, runCommandTool } from "../src/builtin/shell.ts";
 import { htmlToText, webFetchTool } from "../src/builtin/web.ts";
+import { childEnvironment } from "../src/environment.ts";
 import { loadProject } from "../src/project.ts";
 import { createProject } from "../src/scaffold.ts";
 import type { Tool } from "../src/tool.ts";
@@ -145,7 +142,7 @@ describe("run_command", () => {
   });
 
   it("HARNESS_SHELL_KEEP_ENV 列出的變數照樣保留", () => {
-    const env = commandEnvironment({
+    const env = childEnvironment({
       GH_TOKEN: "a",
       NPM_TOKEN: "b",
       PATH: "/bin",

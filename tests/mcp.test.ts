@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: 測試 harness.yaml 裡 ${NAME} 的寫法
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   connectMcpServer,
   expandEnv,
@@ -22,6 +22,7 @@ describe("connectMcpServer", () => {
   };
 
   beforeAll(async () => {
+    vi.stubEnv("HARNESS_API_KEY", "sk-secret");
     connection = await connectMcpServer(
       "fixture",
       {
@@ -32,7 +33,10 @@ describe("connectMcpServer", () => {
       here,
     );
   });
-  afterAll(() => connection.close());
+  afterAll(() => {
+    vi.unstubAllEnvs();
+    return connection.close();
+  });
 
   it("列出伺服器的工具與參數格式", () => {
     const greet = toolNamed("greet");
@@ -80,6 +84,14 @@ describe("connectMcpServer", () => {
     );
     expect(await readEnv.execute({ key: "HARNESS_MODEL" }, context)).toBe(
       "test/model",
+    );
+  });
+
+  it("伺服器拿不到名稱像金鑰的環境變數", async () => {
+    const readEnv = toolNamed("read_env");
+
+    expect(await readEnv.execute({ key: "HARNESS_API_KEY" }, context)).toBe(
+      "(未設定)",
     );
   });
 });

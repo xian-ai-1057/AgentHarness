@@ -717,7 +717,7 @@ Node.js 可以打包，所以這份打包結果要一起提交。
 | 4 | `tool.ts` | 工具的定義方式與參數驗證 |
 | 5 | `permissions.ts`、`hooks.ts` | 工具執行前的權限判斷與自訂邏輯 |
 | 6 | `session.ts` | 對話紀錄怎麼存成 JSONL 檔、怎麼接續 |
-| 7 | `mcp.ts`、`project.ts` | 連接 MCP 伺服器、載入專案資料夾 |
+| 7 | `mcp.ts`、`project.ts`、`environment.ts` | 連接 MCP 伺服器、載入專案資料夾、交給子行程的環境變數（拿掉金鑰） |
 | 8 | `builtin/` | 內建工具：檔案、搜尋、指令、計畫、網頁 |
 
 Python 版（`python/src/harness/`）的結構相同（`loop.py`、`llm.py`、

@@ -626,9 +626,22 @@ def _command_sandbox(
     return 0
 
 
-# 在沙盒裡印出 Python 版本、可用的常見套件，並確認網路與寫入的限制。
-_SANDBOX_CHECK = """
-import importlib.util, os, shutil, socket, sys
+# 在沙盒裡印出 Python 版本與可用的常見套件。只看檔案在不在會漏掉「裝了
+# 但跑不起來」的情況（例如 node 少了它需要的函式庫、Playwright 沒有下載
+# 瀏覽器），所以 node 實際執行一次、瀏覽器檢查下載的資料夾。
+_SANDBOX_CHECK_TOOLS = """
+import glob, importlib.util, os, shutil, subprocess, sys
+def runs(*command):
+    try:
+        done = subprocess.run(command, capture_output=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+def has_browser():
+    folder = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or os.path.expanduser(
+        "~/.cache/ms-playwright"
+    )
+    return bool(glob.glob(os.path.join(folder, "chromium*")))
 print("Python", sys.version.split()[0])
 names = ["pandas", "numpy", "openpyxl", "pdfplumber", "docx", "matplotlib"]
 found = [n for n in names if importlib.util.find_spec(n)]
@@ -639,6 +652,8 @@ if missing:
 # 內建的 xlsx、docx、pptx、pdf skills 需要的工具與腳本。
 tools = ["soffice", "node", "pandoc", "qpdf", "pdftoppm", "tesseract"]
 lacking = [n for n in tools if shutil.which(n) is None]
+if "node" not in lacking and not runs("node", "--version"):
+    lacking.append("node（已安裝但無法執行）")
 modules = ["pypdf", "reportlab"]
 lacking += [n for n in modules if not importlib.util.find_spec(n)]
 if not os.path.isdir("/opt/skills"):
@@ -650,6 +665,7 @@ else:
 # 其他需要沙盒的內建 skills。
 others = {
     "webapp-testing（Playwright）": importlib.util.find_spec("playwright"),
+    "webapp-testing（Chromium）": has_browser(),
     "mcp-builder（Python mcp）": importlib.util.find_spec("mcp"),
     "web-artifacts-builder（專案範本）": os.path.isdir(
         "/opt/web-artifact/node_modules"
@@ -663,6 +679,11 @@ if absent:
     print("其他 skills 缺少：", "、".join(absent))
 else:
     print("其他 skills（網頁應用、網頁測試、MCP、演算法藝術）：工具齊全")
+"""
+
+# 確認網路與寫入的限制。
+_SANDBOX_CHECK_LIMITS = """
+import os, socket
 try:
     socket.create_connection(("pypi.org", 443), timeout=3).close()
     print("網路：可以連線")
@@ -670,6 +691,8 @@ except OSError:
     print("網路：無法連線")
 print("工作目錄可寫入：", "是" if os.access(".", os.W_OK) else "否")
 """
+
+_SANDBOX_CHECK = _SANDBOX_CHECK_TOOLS + _SANDBOX_CHECK_LIMITS
 
 
 def _command_knowledge(

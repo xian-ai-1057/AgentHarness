@@ -1,5 +1,8 @@
 """CLI 的測試。"""
 
+import subprocess
+import sys
+
 import pytest
 
 import harness
@@ -446,3 +449,45 @@ def test_generated_web_password_is_not_printed(tmp_path, monkeypatch):
     assert password not in note
     assert "web-password" in note
     assert "cat " in note
+
+
+def _sandbox_tools_report(tmp_path, *, node_exit: int, browser: bool) -> str:
+    """用假的 node 與瀏覽器資料夾，在本機跑沙盒檢查「工具」的那一段。"""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    node = bin_dir / "node"
+    node.write_text(f"#!/bin/sh\nexit {node_exit}\n")
+    node.chmod(0o755)
+    browsers = tmp_path / "browsers"
+    browsers.mkdir()
+    if browser:
+        (browsers / "chromium_headless_shell-1234").mkdir()
+    done = subprocess.run(
+        [sys.executable, "-c", cli._SANDBOX_CHECK_TOOLS],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        env={
+            "PATH": str(bin_dir),
+            "PLAYWRIGHT_BROWSERS_PATH": str(browsers),
+            "PYTHONIOENCODING": "utf-8",
+        },
+    )
+    return done.stdout
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="假的 node 是 shell 腳本")
+def test_sandbox_check_reports_node_that_cannot_run(tmp_path):
+    report = _sandbox_tools_report(tmp_path, node_exit=127, browser=True)
+
+    assert "node（已安裝但無法執行）" in report
+    assert "webapp-testing（Chromium）" not in report
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="假的 node 是 shell 腳本")
+def test_sandbox_check_reports_missing_browser(tmp_path):
+    report = _sandbox_tools_report(tmp_path, node_exit=0, browser=False)
+
+    assert "已安裝但無法執行" not in report
+    assert "webapp-testing（Chromium）" in report

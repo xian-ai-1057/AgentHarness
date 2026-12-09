@@ -173,7 +173,7 @@ if __name__ == "__main__":
 在 `harness.yaml` 的 `mcpServers` 設定啟動指令，harness 會自動啟動並連上它（見[連接 MCP 伺服器](/guide/mcp)）。
 
 - **要讓模型看到的錯誤用 `ToolError`。** 其他例外只會讓模型看到「執行失敗」，看不到內容。
-- 伺服器在專案根目錄啟動，並繼承你目前的環境變數（虛擬環境、資料庫連線設定都拿得到）。
+- 伺服器在專案根目錄啟動，並繼承你目前的環境變數（虛擬環境、資料庫連線設定都拿得到），但名稱像金鑰的變數（含 `KEY`、`SECRET`、`TOKEN`、`PASSWORD` 等字）會拿掉；伺服器需要的金鑰在 `harness.yaml` 的 `env` 明確寫出來，例如 `env: {DB_PASSWORD: "${DB_PASSWORD}"}`。
 - 要標記需要同意的工具，用 `@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))`。
 - 這是 `mcp` 套件 2.x 版的寫法。
 

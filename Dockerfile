@@ -5,7 +5,7 @@
 #
 # 公司網路要透過 proxy 才能連外時，把 proxy 寫在 .env（見 .env.example），
 # docker compose 會在建置時與執行時都帶上。proxy 不會寫進映像檔。
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 # 立刻印出訊息，`docker compose logs` 才看得到啟動時的網址與登入密碼。
 ENV PYTHONUNBUFFERED=1 \

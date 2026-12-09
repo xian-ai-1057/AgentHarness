@@ -6,11 +6,12 @@
  * git 等命令列工具。指令可以做任何事，所以預設需要使用者同意。
  *
  * 指令拿不到 harness 的金鑰：名稱像金鑰的環境變數會拿掉（見
- * commandEnvironment）。
+ * environment.ts）。
  */
 
 import { spawn } from "node:child_process";
 import { z } from "zod";
+import { childEnvironment } from "../environment.ts";
 import { type Tool, ToolError, tool } from "../tool.ts";
 import type { RunContext } from "../types.ts";
 import { resolvePath } from "./paths.ts";
@@ -21,31 +22,6 @@ export const MAX_TIMEOUT_SECONDS = 600;
 export const MAX_STREAM_CHARS = 15_000;
 /** 每個輸出串流最多收集幾個位元組，避免失控的輸出吃光記憶體。 */
 const MAX_CAPTURE_BYTES = 1_000_000;
-/** 名稱含這些字的環境變數視為金鑰，不交給指令（和 Python 版相同）。 */
-const SECRET_NAME = /KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|AUTH/i;
-/** 要讓指令照樣拿到的變數（逗號分隔），例如 GH_TOKEN。 */
-const KEEP_ENV = "HARNESS_SHELL_KEEP_ENV";
-
-/**
- * 交給指令的環境變數：拿掉名稱像金鑰的變數，模型供應商的金鑰才不會被
- * 指令印出來或送到別處。確實需要的寫在 HARNESS_SHELL_KEEP_ENV。
- */
-export function commandEnvironment(
-  env: NodeJS.ProcessEnv = process.env,
-): NodeJS.ProcessEnv {
-  const kept = new Set(
-    (env[KEEP_ENV] ?? "")
-      .split(",")
-      .map((name) => name.trim())
-      .filter(Boolean),
-  );
-  return Object.fromEntries(
-    Object.entries(env).filter(
-      ([name]) => kept.has(name) || !SECRET_NAME.test(name),
-    ),
-  );
-}
-
 /** 文字過長時保留開頭與結尾，中間註明省略了多少。 */
 export function clipMiddle(text: string, limit = MAX_STREAM_CHARS): string {
   if (text.length <= limit) return text;
@@ -85,7 +61,7 @@ function execute(
     const posix = process.platform !== "win32";
     const child = spawn(command, {
       cwd,
-      env: commandEnvironment(),
+      env: childEnvironment(),
       shell: true,
       stdio: ["ignore", "pipe", "pipe"],
       // 在 POSIX 上自成一個行程群組，終止時連子行程一起結束。

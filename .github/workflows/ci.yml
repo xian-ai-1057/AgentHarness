@@ -49,8 +49,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.11 是 pyproject.toml 的最低版本；3.12 是 Dockerfile 用的版本。
-        python-version: ["3.11", "3.12"]
+        # 3.11 是 pyproject.toml 的最低版本；3.15 是 Dockerfile 用的版本。
+        # 3.11 與 3.12 的檢查名稱寫在 main 的 ruleset（必要檢查）裡：要拿掉
+        # 或改名，得先改 ruleset，否則 PR 會一直等不到那項檢查。
+        python-version: ["3.11", "3.12", "3.15"]
     defaults:
       run:
         working-directory: python

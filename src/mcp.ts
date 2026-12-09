@@ -9,6 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { childEnvironment } from "./environment.ts";
 import { type JsonSchema, type Tool, ToolError } from "./tool.ts";
 
 /** 一個 MCP 伺服器的設定：command（本機程式）與 url（遠端）擇一。 */
@@ -16,7 +17,11 @@ export interface McpServerConfig {
   /** 要啟動的程式，例如 python3。 */
   command?: string;
   args?: string[];
-  /** 額外的環境變數，會加在目前的環境變數之上。 */
+  /**
+   * 額外的環境變數，加在目前的環境變數之上。目前的環境變數裡名稱像金鑰
+   * 的不會交給伺服器，需要的在這裡明確寫出來，例如
+   * `{ GITHUB_TOKEN: "${GITHUB_TOKEN}" }`。
+   */
   env?: Record<string, string>;
   /** 遠端伺服器的網址（Streamable HTTP）。 */
   url?: string;
@@ -138,9 +143,10 @@ function createTransport(
   const transport = new StdioClientTransport({
     command: config.command,
     args: config.args ?? [],
-    // 伺服器是專案自己的程式，需要完整的環境變數（虛擬環境、資料庫
-    // 連線設定…），所以不使用 SDK 預設的精簡環境。
-    env: { ...definedEnv(), ...config.env },
+    // 伺服器是專案自己的程式，需要原本的環境（虛擬環境、proxy…），所以
+    // 不使用 SDK 預設的精簡環境；但拿掉名稱像金鑰的變數，要用的金鑰請在
+    // 設定的 env 明確寫 ${變數}（見 environment.ts）。
+    env: { ...childEnvironment(), ...config.env },
     cwd,
     stderr: "pipe",
   });
@@ -152,13 +158,6 @@ function createTransport(
     );
   });
   return transport;
-}
-
-function definedEnv(): Record<string, string> {
-  const entries = Object.entries(process.env).filter(
-    (entry): entry is [string, string] => entry[1] !== undefined,
-  );
-  return Object.fromEntries(entries);
 }
 
 interface McpToolInfo {

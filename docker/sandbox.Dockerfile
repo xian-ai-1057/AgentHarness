@@ -43,7 +43,10 @@ RUN bash /tmp/wab/init-artifact.sh web-artifact \
  && pnpm install --no-frozen-lockfile \
  && pnpm store prune
 
-FROM python:3.12-slim
+# 沙盒的 Python 要等下面的套件都有該版本的 wheel 才能升：markitdown 需要的
+# onnxruntime 還沒有 3.15 的 wheel，在 3.15 上 pip 不會報錯，而是悄悄裝成
+# 很舊的 markitdown 0.0.2。升級前先確認裝到的 markitdown 是 0.1 以上。
+FROM python:3.14-slim
 
 # LibreOffice 讓網頁把 Word、PowerPoint 轉成 PDF 預覽（見
 # harness.web.office），xlsx skill 也用它重算公式。fonts-liberation 的字型

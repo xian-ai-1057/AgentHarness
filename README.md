@@ -383,7 +383,9 @@ if __name__ == "__main__":
   會照著修正。其他例外只會讓模型看到「執行失敗」，看不到內容。
 - **回傳值**可以是字串、dict、list，會自動轉成文字給模型。
 - 伺服器在專案根目錄啟動，並繼承你目前的環境變數（虛擬環境、資料庫
-  連線設定都拿得到）。
+  連線設定都拿得到），但名稱像金鑰的變數（含 `KEY`、`SECRET`、`TOKEN`、
+  `PASSWORD` 等字）會拿掉；伺服器需要的金鑰在 `harness.yaml` 的 `env`
+  明確寫出來，例如 `env: {DB_PASSWORD: "${DB_PASSWORD}"}`。
 - 伺服器啟動失敗時（例如 import 錯誤），harness 會顯示它的錯誤訊息。
   設定 `HARNESS_DEBUG=1` 可以看到伺服器執行期間的所有 log。
 
@@ -715,7 +717,7 @@ Node.js 可以打包，所以這份打包結果要一起提交。
 | 4 | `tool.ts` | 工具的定義方式與參數驗證 |
 | 5 | `permissions.ts`、`hooks.ts` | 工具執行前的權限判斷與自訂邏輯 |
 | 6 | `session.ts` | 對話紀錄怎麼存成 JSONL 檔、怎麼接續 |
-| 7 | `mcp.ts`、`project.ts` | 連接 MCP 伺服器、載入專案資料夾 |
+| 7 | `mcp.ts`、`project.ts`、`environment.ts` | 連接 MCP 伺服器、載入專案資料夾、交給子行程的環境變數（拿掉金鑰） |
 | 8 | `builtin/` | 內建工具：檔案、搜尋、指令、計畫、網頁 |
 
 Python 版（`python/src/harness/`）的結構相同（`loop.py`、`llm.py`、

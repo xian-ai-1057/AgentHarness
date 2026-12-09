@@ -443,8 +443,10 @@ tools: [report, github]
   伺服器無法啟動時，錯誤訊息會附上它輸出到 stderr 的最後一段。
   伺服器平常的 log 不會印到聊天畫面，設定環境變數 `HARNESS_DEBUG=1`
   才會顯示。
-- **本機伺服器在專案根目錄執行**，並繼承目前所有的環境變數，所以金鑰
-  這類設定用環境變數提供即可，不必寫進 `harness.yaml`。
+- **本機伺服器在專案根目錄執行**，並繼承目前的環境變數，但名稱像金鑰
+  的變數（含 `KEY`、`SECRET`、`TOKEN`、`PASSWORD` 等字）會拿掉；伺服器
+  需要的金鑰在 `env` 用 `${NAME}` 從環境變數帶入，例如
+  `env: {DB_PASSWORD: "${DB_PASSWORD}"}`，不必把值寫進 `harness.yaml`。
 - 伺服器標記為破壞性操作（`destructiveHint`）的工具，執行前會先問使用者；
   其他工具一樣可以用 `permissions.ask` 規則指定。
 - 不同伺服器（或與 `tools/` 裡的工具）有同名的工具時，載入會失敗。

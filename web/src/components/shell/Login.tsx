@@ -88,8 +88,8 @@ export function Login() {
           登入
         </button>
         <p className="help login-hint">
-          第一次登入請向管理者索取密碼；Docker 部署的管理者帳號是 admin，密碼在
-          docker compose logs harness 裡。
+          第一次登入請向管理者索取密碼；Docker 部署的管理者帳號是
+          admin，查看密碼的指令在 docker compose logs harness 裡。
         </p>
       </form>
     </main>

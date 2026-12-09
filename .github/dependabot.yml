@@ -30,11 +30,23 @@ updates:
       python-minor-and-patch:
         update-types: [minor, patch]
 
-  # Dockerfile 與 docker/sandbox.Dockerfile 的基底映像檔
+  # Dockerfile 的基底映像檔
   - package-ecosystem: docker
-    directories: [/, /docker]
+    directory: /
     schedule:
       interval: weekly
+
+  # docker/sandbox.Dockerfile 的基底映像檔
+  - package-ecosystem: docker
+    directory: /docker
+    schedule:
+      interval: weekly
+    # 沙盒的 Python 不自動升 minor（3.14 → 3.15）：CI 不建這個映像檔，而套件
+    # 還沒有新版 Python 的 wheel 時 pip 會悄悄裝成舊版（見 sandbox.Dockerfile）。
+    # 手動升，並在本機建置確認。
+    ignore:
+      - dependency-name: python
+        update-types: ["version-update:semver-minor"]
 
   - package-ecosystem: github-actions
     directory: /

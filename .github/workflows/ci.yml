@@ -49,8 +49,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.11 是 pyproject.toml 的最低版本；3.12 是 Dockerfile 用的版本。
-        python-version: ["3.11", "3.12"]
+        # 3.11 是 pyproject.toml 的最低版本；3.15 是 Dockerfile 用的版本。
+        python-version: ["3.11", "3.15"]
     defaults:
       run:
         working-directory: python

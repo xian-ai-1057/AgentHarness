@@ -2,10 +2,22 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { BUILTIN_TOOLSETS } from "../src/builtin/index.ts";
 import { updatePlanTool } from "../src/builtin/plan.ts";
-import { clipMiddle, runCommandTool } from "../src/builtin/shell.ts";
+import {
+  clipMiddle,
+  commandEnvironment,
+  runCommandTool,
+} from "../src/builtin/shell.ts";
 import { htmlToText, webFetchTool } from "../src/builtin/web.ts";
 import { loadProject } from "../src/project.ts";
 import { createProject } from "../src/scaffold.ts";
@@ -80,6 +92,10 @@ describe("內建 toolsets", () => {
 });
 
 describe("run_command", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("回傳結束代碼與 stdout、stderr", async () => {
     const output = await call(runCommandTool, {
       command: "echo hello && echo oops 1>&2 && exit 3",
@@ -115,6 +131,32 @@ describe("run_command", () => {
     await expect(
       call(runCommandTool, { command: "ls", cwd: ".." }),
     ).rejects.toThrow("超出專案資料夾");
+  });
+
+  it("指令拿不到名稱像金鑰的環境變數，其他的照常", async () => {
+    vi.stubEnv("HARNESS_API_KEY", "sk-secret");
+    vi.stubEnv("HARNESS_TEST_PLAIN", "plain");
+
+    const output = await call(runCommandTool, {
+      command: 'echo "[$HARNESS_API_KEY][$HARNESS_TEST_PLAIN]"',
+    });
+
+    expect(output).toContain("[][plain]");
+  });
+
+  it("HARNESS_SHELL_KEEP_ENV 列出的變數照樣保留", () => {
+    const env = commandEnvironment({
+      GH_TOKEN: "a",
+      NPM_TOKEN: "b",
+      PATH: "/bin",
+      HARNESS_SHELL_KEEP_ENV: "GH_TOKEN, OTHER",
+    });
+
+    expect(env).toEqual({
+      GH_TOKEN: "a",
+      PATH: "/bin",
+      HARNESS_SHELL_KEEP_ENV: "GH_TOKEN, OTHER",
+    });
   });
 
   it("輸出過長時保留頭尾", () => {

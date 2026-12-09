@@ -1,9 +1,17 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   editFileTool,
   listDirTool,
+  MAX_READ_BYTES,
   MAX_READ_CHARS,
   readFileTool,
   resolvePath,
@@ -86,6 +94,102 @@ describe("內建檔案工具", () => {
     "a/../.harness/secrets/x",
   ])("拒絕存放金鑰的資料夾 %s", (path) => {
     expect(() => resolvePath(contextIn(tempDir()), path)).toThrow(/金鑰/);
+  });
+
+  it.each([".Harness/Secrets/env.json", ".HARNESS/secrets"])(
+    "金鑰資料夾的名稱不分大小寫 %s",
+    (path) => {
+      expect(() => resolvePath(contextIn(tempDir()), path)).toThrow(/金鑰/);
+    },
+  );
+
+  it("拒絕透過捷徑讀到專案資料夾以外的檔案", async () => {
+    const outside = tempDir();
+    writeFileSync(join(outside, "secret.txt"), "機密");
+    const context = contextIn(tempDir());
+    symlinkSync(join(outside, "secret.txt"), join(context.workdir, "a.txt"));
+    symlinkSync(outside, join(context.workdir, "dir"));
+
+    await expect(
+      call(readFileTool, { path: "a.txt" }, context),
+    ).rejects.toThrow(/超出專案資料夾/);
+    await expect(
+      call(readFileTool, { path: "dir/secret.txt" }, context),
+    ).rejects.toThrow(/超出專案資料夾/);
+    await expect(
+      call(writeFileTool, { path: "dir/new.txt", content: "x" }, context),
+    ).rejects.toThrow(/超出專案資料夾/);
+  });
+
+  it("拒絕透過捷徑碰到金鑰資料夾", async () => {
+    const context = project({ ".harness/secrets/env.json": "KEY=1" });
+    symlinkSync(
+      join(context.workdir, ".harness", "secrets"),
+      join(context.workdir, "keys"),
+    );
+
+    await expect(
+      call(readFileTool, { path: "keys/env.json" }, context),
+    ).rejects.toThrow(/金鑰/);
+  });
+
+  it("拒絕指向不存在位置的捷徑（寫入會寫到專案資料夾外面）", async () => {
+    const outside = tempDir();
+    const context = contextIn(tempDir());
+    symlinkSync(join(outside, "new.txt"), join(context.workdir, "link.txt"));
+
+    await expect(
+      call(writeFileTool, { path: "link.txt", content: "x" }, context),
+    ).rejects.toThrow(/捷徑/);
+    expect(existsSync(join(outside, "new.txt"))).toBe(false);
+  });
+
+  it("指向專案資料夾裡面的捷徑可以照常使用", async () => {
+    const context = project({ "docs/a.md": "內容" });
+    symlinkSync(join(context.workdir, "docs"), join(context.workdir, "d"));
+
+    expect(await call(readFileTool, { path: "d/a.md" }, context)).toBe("內容");
+  });
+
+  it("從 .harness 開始找也看不到金鑰資料夾", async () => {
+    const context = project({
+      ".harness/secrets/web-password": "sk-secret",
+      ".harness/notes.md": "sk-notes",
+    });
+
+    const found = await call(
+      findFilesTool,
+      { pattern: "*", path: ".harness" },
+      context,
+    );
+    const searched = await call(
+      searchFilesTool,
+      { pattern: "sk-", path: ".harness" },
+      context,
+    );
+
+    expect(found).toBe(".harness/notes.md");
+    expect(searched).toBe(".harness/notes.md:1: sk-notes");
+    expect(await call(listDirTool, { path: ".harness" }, context)).toEqual([
+      "notes.md",
+    ]);
+  });
+
+  it("太大的檔案不讀進記憶體", async () => {
+    const context = contextIn(tempDir());
+    const big = join(context.workdir, "big.log");
+    writeFileSync(big, "");
+    truncateSync(big, MAX_READ_BYTES + 1);
+
+    await expect(
+      call(readFileTool, { path: "big.log" }, context),
+    ).rejects.toThrow(/太大了/);
+  });
+
+  it("名稱以兩個點開頭的檔案不算超出專案資料夾", () => {
+    expect(resolvePath(contextIn(tempDir()), "..notes.md")).toContain(
+      "..notes.md",
+    );
   });
 
   it("其他 .harness 底下的檔案仍然可以存取", () => {

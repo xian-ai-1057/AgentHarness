@@ -1,4 +1,9 @@
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -60,6 +65,44 @@ describe("Session", () => {
     }
 
     expect(latestSession(directory)?.id).toBe("20260201-000000-bbbbbb");
+  });
+
+  it("略過寫到一半就中斷的那一行，其餘訊息照常載入", () => {
+    const directory = tempDir();
+    const session = createSession(directory);
+    session.append({ role: "user", content: "你好" });
+    appendFileSync(session.path ?? "", '{"role":"assistant","conte');
+
+    const restored = loadSession(directory, session.id);
+
+    expect(restored.messages).toEqual([{ role: "user", content: "你好" }]);
+  });
+
+  it("接在中斷的那一行後面寫入時先換行，新訊息不會跟著壞掉", () => {
+    const directory = tempDir();
+    const session = createSession(directory);
+    session.append({ role: "user", content: "一" });
+    appendFileSync(session.path ?? "", '{"role":"assistant","conte');
+
+    loadSession(directory, session.id).append({ role: "user", content: "二" });
+
+    const contents = loadSession(directory, session.id).messages.map(
+      (message) => message.content,
+    );
+    expect(contents).toEqual(["一", "二"]);
+  });
+
+  it("略過不是訊息的行", () => {
+    const directory = tempDir();
+    const id = "20260101-000000-aaaaaa";
+    writeFileSync(
+      join(directory, `${id}.jsonl`),
+      '[1,2]\n{"role":"user","content":"你好"}\n',
+    );
+
+    expect(loadSession(directory, id).messages).toEqual([
+      { role: "user", content: "你好" },
+    ]);
   });
 
   it("資料夾不存在時沒有任何 session", () => {

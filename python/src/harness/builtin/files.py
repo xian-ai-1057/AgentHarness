@@ -21,6 +21,8 @@ from harness.builtin import paths
 from harness.builtin import search
 
 MAX_READ_CHARS = 100_000
+# 超過這個大小的文字檔不讀進記憶體。
+MAX_TEXT_BYTES = 50_000_000
 # read_file 會先轉成文字的文件格式（解析器見 harness.knowledge）。
 DOCUMENT_SUFFIXES = (".pdf", ".docx", ".pptx", ".xlsx")
 MAX_DOCUMENT_BYTES = 50_000_000
@@ -78,7 +80,7 @@ def read_file(
         text = _read_document(context, path, suffix)
     else:
         try:
-            text = paths.read_text(context, path)
+            text = _read_text(context, path)
         except UnicodeDecodeError as error:
             hint = (
                 "舊版 Office 格式（.doc、.xls、.ppt）要先另存成 .docx、.xlsx、"
@@ -90,6 +92,20 @@ def read_file(
     if offset is None and limit is None:
         return _truncate(text)
     return _truncate(_slice_lines(text, offset or 1, limit))
+
+
+def _read_text(
+    context: datatypes.RunContext, path: str, newline: str | None = None
+) -> str:
+    """讀取文字檔；超過 MAX_TEXT_BYTES 時請模型改用別的方式。"""
+    try:
+        return paths.read_text(
+            context, path, newline=newline, max_bytes=MAX_TEXT_BYTES
+        )
+    except paths.FileTooLargeError as error:
+        raise tools.ToolError(
+            f"{error}；請改用 search_files 或指令只取出需要的部分"
+        ) from error
 
 
 def _read_document(
@@ -185,7 +201,7 @@ def edit_file(
     if old_text == new_text:
         raise tools.ToolError("old_text 與 new_text 相同，沒有需要修改的地方")
     # newline="" 保留原本的換行字元（\r\n 不會被換成 \n）。
-    text = paths.read_text(context, path, newline="")
+    text = _read_text(context, path, newline="")
     count = text.count(old_text)
     if count == 0:
         raise tools.ToolError(

@@ -9,16 +9,29 @@
  *   - find_files、search_files：依檔名或內容找檔案（見 search.ts）。
  */
 
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import { type Tool, ToolError, tool } from "../tool.ts";
-import { resolvePath, splitLines } from "./paths.ts";
+import { isSecretPath, resolvePath, splitLines } from "./paths.ts";
 import { findFilesTool, searchFilesTool } from "./search.ts";
 
 export { resolvePath, splitLines } from "./paths.ts";
 
 export const MAX_READ_CHARS = 100_000;
+/** 超過這個大小的檔案不讀進記憶體。 */
+export const MAX_READ_BYTES = 50_000_000;
+
+/** 讀取文字檔；檔案太大時不讀，避免一次把整個檔案放進記憶體。 */
+async function readText(target: string, path: string): Promise<string> {
+  if ((await stat(target)).size > MAX_READ_BYTES) {
+    const limit = MAX_READ_BYTES / 1_000_000;
+    throw new ToolError(
+      `${path} 超過 ${limit} MB，太大了；請改用指令只取出需要的部分`,
+    );
+  }
+  return readFile(target, "utf8");
+}
 
 function truncate(text: string): string {
   if (text.length <= MAX_READ_CHARS) return text;
@@ -61,7 +74,7 @@ export const readFileTool = tool({
       .describe("最多讀幾行，不寫表示讀到檔案結尾"),
   }),
   execute: async ({ path, offset, limit }, context) => {
-    const text = await readFile(resolvePath(context, path), "utf8");
+    const text = await readText(resolvePath(context, path), path);
     if (offset === undefined && limit === undefined) return truncate(text);
     return truncate(sliceLines(text, offset, limit));
   },
@@ -74,10 +87,10 @@ export const listDirTool = tool({
     path: z.string().default(".").describe("相對於專案根目錄的目錄路徑"),
   }),
   execute: async ({ path }, context) => {
-    const entries = await readdir(resolvePath(context, path), {
-      withFileTypes: true,
-    });
+    const directory = resolvePath(context, path);
+    const entries = await readdir(directory, { withFileTypes: true });
     return entries
+      .filter((entry) => !isSecretPath(context, join(directory, entry.name)))
       .map((entry) => (entry.isDirectory() ? `${entry.name}/` : entry.name))
       .sort();
   },
@@ -127,7 +140,7 @@ export const editFileTool = tool({
       throw new ToolError("old_text 與 new_text 相同，沒有需要修改的地方");
     }
     const target = resolvePath(context, path);
-    const text = await readFile(target, "utf8");
+    const text = await readText(target, path);
     const count = countOccurrences(text, old_text);
     if (count === 0) {
       throw new ToolError(

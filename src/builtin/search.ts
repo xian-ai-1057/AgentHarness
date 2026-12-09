@@ -17,7 +17,7 @@ import { join, relative } from "node:path";
 import { z } from "zod";
 import { ToolError, tool } from "../tool.ts";
 import type { RunContext } from "../types.ts";
-import { resolvePath, splitLines } from "./paths.ts";
+import { isSecretPath, resolvePath, splitLines } from "./paths.ts";
 
 /** 永遠略過的資料夾名稱。 */
 export const IGNORED_DIRS = new Set([
@@ -90,14 +90,22 @@ interface Walked {
   truncated: boolean;
 }
 
-/** 列出目錄底下所有的檔案（略過 IGNORED_DIRS 與符號連結）。 */
-export async function walkFiles(directory: string): Promise<Walked> {
+/**
+ * 列出目錄底下所有的檔案（略過 IGNORED_DIRS 與符號連結）。
+ *
+ * @param skip 回傳 true 的位置（絕對路徑）不列出，也不往下找。
+ */
+export async function walkFiles(
+  directory: string,
+  skip: (full: string) => boolean = () => false,
+): Promise<Walked> {
   const files: string[] = [];
   const visit = async (current: string): Promise<boolean> => {
     const entries = await readdir(current, { withFileTypes: true });
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const entry of entries) {
       const full = join(current, entry.name);
+      if (skip(full)) continue;
       if (entry.isDirectory()) {
         if (IGNORED_DIRS.has(entry.name)) continue;
         if (!(await visit(full))) return false;
@@ -140,7 +148,9 @@ export const findFilesTool = tool({
   execute: async ({ pattern, path }, context) => {
     const directory = await searchRoot(context, path);
     const matches = globMatcher(pattern);
-    const walked = await walkFiles(directory);
+    const walked = await walkFiles(directory, (full) =>
+      isSecretPath(context, full),
+    );
     const found = walked.files.filter(matches);
     if (found.length === 0) return `沒有符合 ${pattern} 的檔案`;
     const shown = found
@@ -194,7 +204,9 @@ export const searchFilesTool = tool({
     const regexp = compilePattern(pattern, ignore_case);
     const directory = await searchRoot(context, path);
     const wanted = glob ? globMatcher(glob) : () => true;
-    const walked = await walkFiles(directory);
+    const walked = await walkFiles(directory, (full) =>
+      isSecretPath(context, full),
+    );
     const results: string[] = [];
     let total = 0;
     for (const file of walked.files.filter(wanted)) {

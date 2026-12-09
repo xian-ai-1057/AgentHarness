@@ -61,6 +61,30 @@ def test_hidden_names_ignore_case(context, path):
         paths.relative_parts(hidden, path)
 
 
+async def test_read_file_refuses_files_too_large_for_memory(
+    context, monkeypatch
+):
+    monkeypatch.setattr(files, "MAX_TEXT_BYTES", 10)
+    (context.workdir / "big.txt").write_text("x" * 11, encoding="utf-8")
+
+    with pytest.raises(tools.ToolError, match="太大了"):
+        await tools.invoke(files.read_file, {"path": "big.txt"}, context)
+
+
+async def test_edit_file_refuses_files_too_large_for_memory(
+    context, monkeypatch
+):
+    monkeypatch.setattr(files, "MAX_TEXT_BYTES", 10)
+    (context.workdir / "big.txt").write_text("x" * 11, encoding="utf-8")
+
+    with pytest.raises(tools.ToolError, match="太大了"):
+        await tools.invoke(
+            files.edit_file,
+            {"path": "big.txt", "old_text": "x", "new_text": "y"},
+            context,
+        )
+
+
 def test_write_file_requires_approval():
     assert files.write_file.needs_approval
     assert not files.read_file.needs_approval

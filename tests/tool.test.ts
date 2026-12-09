@@ -130,6 +130,10 @@ describe("formatOutput", () => {
     expect(formatOutput(value)).toBe(expected);
   });
 
+  it("JSON 表示不了的值（例如函式）仍然轉成文字", () => {
+    expect(typeof formatOutput(() => 1)).toBe("string");
+  });
+
   it.each([undefined, null, ""])("%j 不會變成空字串", (value) => {
     expect(formatOutput(value)).not.toBe("");
   });

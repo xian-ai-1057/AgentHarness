@@ -111,8 +111,19 @@ async function request<T>(
   return data as T;
 }
 
+function pageParams(before: string | undefined, q: string) {
+  const params = new URLSearchParams({ limit: "25" });
+  if (before) params.set("before", before);
+  if (q) params.set("q", q);
+  return params;
+}
+
 export const api = {
-  serviceApps: () => request<{ apps: ServiceApp[] }>("GET", "/admin/apps"),
+  serviceApps: (before: string | undefined, q: string) =>
+    request<{ apps: ServiceApp[]; nextBefore: string | null }>(
+      "GET",
+      `/admin/apps?${pageParams(before, q)}`,
+    ),
   issueApp: (body: {
     name: string;
     days: number;
@@ -296,8 +307,11 @@ export const api = {
     if (before) params.set("before", before);
     return request<ReviewQueue>("GET", `/admin/releases?${params}`);
   },
-  releaseCatalog: () =>
-    request<ReleaseCatalog>("GET", "/admin/releases?view=apps"),
+  releaseCatalog: (before: string | undefined, q: string) =>
+    request<ReleaseCatalog>(
+      "GET",
+      `/admin/releases?view=issuable&${pageParams(before, q)}`,
+    ),
   reviewAgent: (
     id: string,
     revision: number,

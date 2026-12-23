@@ -2,7 +2,6 @@
 
 import dataclasses
 import hashlib
-import json
 import re
 import secrets
 import sqlite3
@@ -214,20 +213,42 @@ class ServiceStore:
             "keyVersion": version + 1,
         }
 
-    def catalog(self) -> list[dict[str, Any]]:
-        """只提供可選發布及既有應用引用的版本標籤，省去全部審核內容。"""
+    def catalog(
+        self, limit: int | None = None, before: str | None = None, q: str = ""
+    ) -> list[dict[str, Any]]:
+        """舊版完整標籤包含失效應用。簽發選單只列仍有群組的已發布版本。"""
+        if limit is None:
+            clause = """WHERE r.id IN (
+                SELECT id FROM agent_releases WHERE status='published'
+                UNION SELECT release_id FROM service_apps
+            )"""
+            args = ()
+        else:
+            clause = """JOIN access_groups g ON g.id=r.group_id
+                WHERE r.status='published'"""
+            args = ()
+            if before:
+                clause += """ AND r.rowid < (SELECT rowid FROM agent_releases
+                    WHERE id=?)"""
+                args += (before,)
+            if q:
+                clause += """ AND (instr(lower(r.agent_name),lower(?))
+                    OR instr(lower(r.author),lower(?))
+                    OR instr(lower(g.name),lower(?)))"""
+                args += (q, q, q)
         with closing(self._connect()) as db:
-            rows = db.execute("""
-                SELECT id,version,author,status,group_id,revision,snapshot
-                FROM agent_releases WHERE id IN (
-                    SELECT id FROM agent_releases WHERE status='published'
-                    UNION SELECT release_id FROM service_apps
-                ) ORDER BY rowid DESC""")
+            rows = db.execute(
+                f"""
+                SELECT r.id,r.version,r.author,r.status,r.group_id,
+                    r.revision,r.agent_name
+                FROM agent_releases r {clause} ORDER BY r.rowid DESC LIMIT ?""",
+                (*args, -1 if limit is None else limit),
+            )
             return [
                 {
                     "id": row["id"],
                     "version": row["version"],
-                    "agent": {"name": json.loads(row["snapshot"])["name"]},
+                    "agent": {"name": row["agent_name"]},
                     "author": row["author"],
                     "status": row["status"],
                     "groupId": row["group_id"],
@@ -236,21 +257,51 @@ class ServiceStore:
                 for row in rows
             ]
 
-    def list_apps(self) -> list[dict[str, Any]]:
+    def list_apps(
+        self, limit: int | None = None, before: str | None = None, q: str = ""
+    ) -> list[dict[str, Any]]:
+        clause = ""
+        args = ()
+        if before:
+            clause += (
+                " AND a.rowid < (SELECT rowid FROM service_apps WHERE id=?)"
+            )
+            args += (before,)
+        if q:
+            clause += (
+                " AND (instr(lower(a.name),lower(?)) OR instr(a.id,lower(?)))"
+            )
+            args += (q, q)
         with closing(self._connect()) as db:
-            rows = db.execute("""SELECT a.id,a.name,a.release_id,
+            rows = db.execute(
+                f"""SELECT a.id,a.name,a.release_id,
                 a.can_cancel,a.expires,a.key_version,
                 a.revoked, r.status,r.revision=a.revision AS current,
-                g.id AS audience FROM service_apps a
+                r.author,r.agent_name,r.version,g.name AS audience
+                FROM service_apps a
                 LEFT JOIN agent_releases r ON r.id=a.release_id
                 LEFT JOIN access_groups g ON g.id=r.group_id
-                ORDER BY a.rowid DESC""").fetchall()
+                WHERE 1=1 {clause} ORDER BY a.rowid DESC LIMIT ?""",
+                (*args, -1 if limit is None else limit),
+            ).fetchall()
         now = time.time()
         return [
             {
                 "id": r["id"],
                 "name": r["name"],
                 "releaseId": r["release_id"],
+                **(
+                    {
+                        "release": {
+                            "name": r["agent_name"],
+                            "version": r["version"],
+                            "author": r["author"],
+                            "group": r["audience"],
+                        }
+                    }
+                    if limit is not None
+                    else {}
+                ),
                 "canCancel": bool(r["can_cancel"]),
                 "keyVersion": r["key_version"],
                 "expiresAt": r["expires"] * 1000,

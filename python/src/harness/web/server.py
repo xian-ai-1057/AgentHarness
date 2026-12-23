@@ -1382,11 +1382,51 @@ def _service_user(request: web.Request) -> services.ServiceUser:
     return user
 
 
+def _admin_page(
+    request: web.Request, prefix: str = ""
+) -> tuple[int, str | None, str]:
+    params = request.query
+    before = params.get("before")
+    q = params.get("q", "").strip()
+    limit = _int_param(request, "limit")
+    if limit is None:
+        limit = 25
+    if (
+        any(
+            len(params.getall(k, [])) > 1
+            for k in ("view", "before", "limit", "q")
+        )
+        or (
+            before is not None
+            and not re.fullmatch(prefix + r"[0-9a-f]{32}", before)
+        )
+        or not 1 <= limit <= 50
+        or len(q) > 80
+        or not q.isprintable()
+    ):
+        raise workspace_lib.WebError(
+            400, "清單參數無效，每頁限 1 到 50 筆，搜尋限 80 字。"
+        )
+    return limit, before, q
+
+
 def _service_routes(routes: web.RouteTableDef) -> None:
     @routes.get("/api/admin/apps")
     async def list_apps(request: web.Request) -> web.Response:
         _require_admin(request)
-        return _json({"apps": _service_store(request).list_apps()})
+        store = _service_store(request)
+        if not any(k in request.query for k in ("limit", "before", "q")):
+            return _json({"apps": store.list_apps()})
+        limit, before, q = _admin_page(request, services.PREFIX)
+        rows = store.list_apps(limit + 1, before, q)
+        return _json(
+            {
+                "apps": rows[:limit],
+                "nextBefore": rows[limit - 1]["id"]
+                if len(rows) > limit
+                else None,
+            }
+        )
 
     @routes.post("/api/admin/apps")
     @routes.post("/api/admin/apps/{app_id:svc_[0-9a-f]{32}}/rotate")
@@ -1556,23 +1596,13 @@ def _user_agent_routes(routes: web.RouteTableDef) -> None:
         _require_admin(request)
         params = request.query
         view = params.get("view", "all")
-        before = params.get("before")
-        if (
-            any(
-                len(params.getall(k, [])) > 1
-                for k in ("view", "before", "limit")
-            )
-            or (
-                before is not None and not re.fullmatch(r"[0-9a-f]{32}", before)
-            )
-            or (view == "apps" and ("before" in params or "limit" in params))
+        limit, before, q = _admin_page(request)
+        if (view == "apps" and ("before" in params or "limit" in params)) or (
+            view != "issuable" and "q" in params
         ):
             raise workspace_lib.WebError(400, "無效的版本清單參數。")
-        limit = _int_param(request, "limit")
         return _json(
-            _ws(request).review_queue(
-                _user(request), view, before, 25 if limit is None else limit
-            )
+            _ws(request).review_queue(_user(request), view, before, limit, q)
         )
 
     @routes.post("/api/admin/releases/{rid:[0-9a-f]{32}}")

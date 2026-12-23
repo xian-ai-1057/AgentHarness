@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS agent_releases (
     owner_id TEXT NOT NULL,
     author TEXT NOT NULL,
     version INTEGER NOT NULL,
+    agent_name TEXT,
     snapshot TEXT NOT NULL,
     tool_manifest TEXT,
     submitted REAL NOT NULL,
@@ -154,10 +155,23 @@ class ReleaseStore:
         with closing(self._connect()) as db:
             db.executescript(_SCHEMA)
         with accounts._Transaction(self._connect()) as db:
-            if not any(
-                row["name"] == "tool_manifest"
-                for row in db.execute("PRAGMA table_info(agent_releases)")
-            ):
+            columns = {
+                r["name"]
+                for r in db.execute("PRAGMA table_info(agent_releases)")
+            }
+            if "agent_name" not in columns:
+                db.execute(
+                    "ALTER TABLE agent_releases ADD COLUMN agent_name TEXT"
+                )
+            # 名稱取自不可變的送審快照。舊程式回滾期間發布的版本也要補齊。
+            db.create_function(
+                "snapshot_name", 1, lambda raw: json.loads(raw)["name"]
+            )
+            db.execute("""UPDATE agent_releases
+                SET agent_name=snapshot_name(snapshot)
+                WHERE status IN ('published','retired')
+                AND agent_name IS NULL""")
+            if "tool_manifest" not in columns:
                 db.execute(
                     "ALTER TABLE agent_releases ADD COLUMN tool_manifest TEXT"
                 )
@@ -368,8 +382,8 @@ class ReleaseStore:
                     )
             db.execute(
                 """UPDATE agent_releases SET status=?, group_id=?, revision=?,
-                reviewer=coalesce(reviewer,?) WHERE id=?""",
-                (after, group_id, revision + 1, user.username, rid),
+                reviewer=coalesce(reviewer,?), agent_name=? WHERE id=?""",
+                (after, group_id, revision + 1, user.username, item.name, rid),
             )
             self.log.record_in(
                 db,

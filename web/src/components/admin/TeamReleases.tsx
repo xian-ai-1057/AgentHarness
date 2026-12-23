@@ -1,16 +1,15 @@
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { createPortal } from "react-dom";
 import type {
   AgentRelease,
-  ReleaseCatalog,
   ReviewAction,
-  ReviewQueue,
   ReviewView,
 } from "../../../../src/web/protocol.ts";
 import { api } from "../../api.ts";
 import { refreshProject } from "../../store.ts";
 import { ConfirmDialog } from "../shell/Dialog.tsx";
 import { showToast } from "../shell/toast.tsx";
+import { PageControls, useAdminPage } from "./AdminPage.tsx";
 import { formatTime } from "./auditFormat.ts";
 import { ServiceApps } from "./ServiceApps.tsx";
 
@@ -28,39 +27,9 @@ const statuses = {
 };
 
 export function TeamReleases({ userId }: { userId?: string }) {
-  const [data, setData] = useState<ReviewQueue>();
-  const [catalog, setCatalog] = useState<ReleaseCatalog>();
-  const [error, setError] = useState("");
   const [tab, setTab] = useState<ReviewView | "apps">("pending");
-  const [pages, setPages] = useState<string[]>([]);
-  function navigate(next: string[], view = tab) {
-    setError("");
-    setData(undefined);
-    setCatalog(undefined);
-    setTab(view);
-    setPages(next);
-  }
-  const load = () => navigate([]);
-  useEffect(() => {
-    let cancelled = false;
-    async function fetchPage() {
-      try {
-        if (tab === "apps") {
-          const labels = await api.releaseCatalog();
-          if (!cancelled) setCatalog(labels);
-        } else {
-          const page = await api.reviewQueue(tab, pages.at(-1));
-          if (!cancelled) setData(page);
-        }
-      } catch (e) {
-        if (!cancelled) setError((e as Error).message);
-      }
-    }
-    void fetchPage();
-    return () => {
-      cancelled = true;
-    };
-  }, [tab, pages]);
+  const [refresh, setRefresh] = useState(0);
+  const load = () => setRefresh((n) => n + 1);
   return (
     <section aria-label="團隊 Agent" className="team-releases">
       <div className="members-head">
@@ -81,7 +50,10 @@ export function TeamReleases({ userId }: { userId?: string }) {
             type="button"
             aria-pressed={t === tab}
             className={`btn btn-sm ${tab === t ? "btn-accent" : "btn-outline"}`}
-            onClick={() => navigate([], t)}
+            onClick={() => {
+              setTab(t);
+              load();
+            }}
           >
             {t === "apps"
               ? "應用金鑰"
@@ -91,58 +63,44 @@ export function TeamReleases({ userId }: { userId?: string }) {
           </button>
         ))}
       </div>
-      {error && (
-        <p role="alert" className="inline-error">
-          {error}
-        </p>
-      )}
-      {!error && !data && !catalog && <p role="status">讀取中…</p>}
-      {catalog && tab === "apps" && <ServiceApps queue={catalog} />}
-      {data && tab !== "apps" && (
-        <>
-          {(pages.length > 0 || data.nextBefore) && (
-            <nav aria-label="版本分頁" className="agent-card-actions">
-              <button
-                type="button"
-                className="btn btn-outline btn-sm"
-                disabled={!pages.length}
-                onClick={() => navigate(pages.slice(0, -1))}
-              >
-                上一頁
-              </button>
-              <span className="member-meta">第 {pages.length + 1} 頁</span>
-              <button
-                type="button"
-                className="btn btn-outline btn-sm"
-                disabled={!data.nextBefore}
-                onClick={() => {
-                  if (data.nextBefore) navigate([...pages, data.nextBefore]);
-                }}
-              >
-                下一頁
-              </button>
-            </nav>
-          )}
-          {data.releases.length ? (
-            <ul className="member-list">
-              {data.releases.map((r) => (
-                <ReviewRow
-                  key={r.id + r.revision}
-                  row={r}
-                  groups={data.groups}
-                  own={r.ownerId === userId}
-                  reload={load}
-                />
-              ))}
-            </ul>
-          ) : (
-            <p className="subtle">
-              目前沒有{tab === "history" ? "歷史" : statuses[tab]}版本。
-            </p>
-          )}
-        </>
+      {tab === "apps" ? (
+        <ServiceApps key={refresh} />
+      ) : (
+        <ReviewList key={refresh} tab={tab} userId={userId} />
       )}
     </section>
+  );
+}
+
+function ReviewList({ tab, userId }: { tab: ReviewView; userId?: string }) {
+  const query = useCallback(
+    (before?: string) => api.reviewQueue(tab, before),
+    [tab],
+  );
+  const page = useAdminPage(query);
+  const data = page.data;
+  return (
+    <>
+      <PageControls page={page} label="版本分頁" />
+      {data &&
+        (data.releases.length ? (
+          <ul className="member-list">
+            {data.releases.map((r) => (
+              <ReviewRow
+                key={r.id + r.revision}
+                row={r}
+                groups={data.groups}
+                own={r.ownerId === userId}
+                reload={page.reset}
+              />
+            ))}
+          </ul>
+        ) : (
+          <p className="subtle">
+            目前沒有{tab === "history" ? "歷史" : statuses[tab]}版本。
+          </p>
+        ))}
+    </>
   );
 }
 

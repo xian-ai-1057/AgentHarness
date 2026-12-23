@@ -660,3 +660,87 @@ async def test_app_catalog_only_shows_publishable_and_linked_labels(site):
     await issue(
         boss, body, releaseId=fresh["id"], revision=fresh["publication"]
     )
+
+
+async def test_app_pages_search_status_and_live_labels(site):
+    s = await site()
+    boss, alice, body = await setup(s, group=True)
+    path = "/admin/apps"
+    apps = [await issue(boss, body, name=f"Agent_{i}") for i in range(4)]
+    _, page = await boss.api("GET", path + "?limit=2")
+    assert [a["id"] for a in page["apps"]] == [apps[3]["id"], apps[2]["id"]]
+    assert page["nextBefore"] == apps[2]["id"]
+    label = page["apps"][0]["release"]
+    assert label["name"] == LAWYER["name"] and label["group"] == "受限的群組"
+    assert "token" not in str(page) and "instructions" not in str(page)
+    await issue(boss, body, name="AgentX")
+    assert (await boss.api("DELETE", path + "/" + apps[1]["id"]))[0] == 200
+    _, older = await boss.api(
+        "GET", path + "?limit=2&before=" + page["nextBefore"]
+    )
+    assert [a["id"] for a in older["apps"]] == [apps[1]["id"], apps[0]["id"]]
+    assert (
+        older["apps"][0]["status"] == "revoked" and older["nextBefore"] is None
+    )
+    _, found = await boss.api("GET", path + "?q=agent_")
+    assert len(found["apps"]) == 4
+    _, found = await boss.api("GET", path + "?q=" + apps[1]["id"][-8:])
+    assert [a["id"] for a in found["apps"]] == [apps[1]["id"]]
+    _, legacy = await boss.api("GET", path)
+    assert len(legacy["apps"]) == 5 and "release" not in legacy["apps"][0]
+    for bad in (
+        "limit=0",
+        "limit=51",
+        "before=wrong",
+        "limit=2&limit=1",
+        "q=a&q=b",
+        "q=" + "x" * 81,
+    ):
+        assert (await boss.api("GET", path + "?" + bad))[0] == 400
+    assert (await alice.api("GET", path + "?limit=1"))[0] == 403
+
+
+async def test_issuable_search_and_old_release_labels(site):
+    from harness.web import releases
+
+    s = await site()
+    boss, alice, body = await setup(s, group=True)
+    await issue(boss, body)
+    [first] = await queue(boss)
+    _, draft = await alice.api("POST", "/agents", {**LAWYER, "name": "會議_A"})
+    assert await submit(alice, draft) == 201
+    assert (
+        await decide(boss, (await queue(boss))[0], "approve", "everyone") == 200
+    )
+    log = audit.AuditLog.for_project(s.root)
+    with sqlite3.connect(log.path) as db:
+        db.execute("ALTER TABLE agent_releases DROP COLUMN agent_name")
+    db.close()
+    releases.ReleaseStore(log)
+    releases.ReleaseStore(log)
+    path = "/admin/releases?view=issuable"
+    _, page = await boss.api("GET", path + "&limit=1")
+    [last] = page["releases"]
+    assert (
+        last["agent"] == {"name": "會議_A"} and page["nextBefore"] == last["id"]
+    )
+    _, next_page = await boss.api("GET", path + "&limit=1&before=" + last["id"])
+    assert (
+        next_page["releases"][0]["id"] == first["id"]
+        and next_page["nextBefore"] is None
+    )
+    _, matches = await boss.api("GET", path + "&q=合約")
+    assert [r["id"] for r in matches["releases"]] == [first["id"]]
+    _, matches = await boss.api("GET", path + "&q=檢查合約條款")
+    assert not matches["releases"]
+    assert (await alice.api("GET", path))[0] == 403
+    assert (await boss.api("DELETE", "/admin/groups/" + first["groupId"]))[
+        0
+    ] == 200
+    _, valid = await boss.api("GET", path)
+    assert [r["id"] for r in valid["releases"]] == [last["id"]]
+    _, listing = await boss.api("GET", "/admin/apps?limit=1")
+    [app] = listing["apps"]
+    assert app["status"] == "inactive" and app["release"]["group"] is None
+    assert app["release"]["name"] == LAWYER["name"]
+    assert (await boss.api("POST", "/admin/apps", body))[0] == 409

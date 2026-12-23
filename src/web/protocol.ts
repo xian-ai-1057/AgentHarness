@@ -1341,6 +1341,12 @@ export interface AgentRelease extends ReleaseStatus {
 }
 
 export interface ServiceApp {
+  release: {
+    name: string;
+    version: number;
+    author: string;
+    group: string | null;
+  };
   keyVersion: number;
   id: string;
   name: string;
@@ -1353,6 +1359,7 @@ export interface ServiceApp {
 export type ReviewAction = "approve" | "reject" | "retire" | "restore";
 export type ReviewView = "pending" | "published" | "history";
 export interface ReleaseCatalog {
+  nextBefore: string | null;
   releases: (Pick<
     AgentRelease,
     "id" | "version" | "author" | "groupId" | "publication" | "status"

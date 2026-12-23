@@ -4549,6 +4549,7 @@ class Workspace:
         view: str = "all",
         before: str | None = None,
         limit: int = 25,
+        q: str = "",
     ) -> dict[str, Any]:
         if not self._live_admin(user):
             raise WebError(403, "只有管理者可以審核")
@@ -4557,11 +4558,16 @@ class Workspace:
                 "releases": self.services.catalog(),
                 "groups": self.group_names(),
             }
-        if view not in releases.VIEWS or not 1 <= limit <= 50:
-            raise WebError(400, "請選擇有效的審核類別，每頁限 1 到 50 筆。")
-        rows = self._release_store().history(
-            self._tool_manifest(), view, before, limit + 1
-        )
+        if not 1 <= limit <= 50:
+            raise WebError(400, "每頁限 1 到 50 筆。")
+        if view == "issuable" and self.services is not None:
+            rows = self.services.catalog(limit + 1, before, q)
+        elif view in releases.VIEWS:
+            rows = self._release_store().history(
+                self._tool_manifest(), view, before, limit + 1
+            )
+        else:
+            raise WebError(400, "請選擇有效的審核類別。")
         return {
             "releases": rows[:limit],
             "nextBefore": rows[limit - 1]["id"] if len(rows) > limit else None,

@@ -22,6 +22,7 @@ import dataclasses
 import datetime
 import os
 import pathlib
+import sqlite3
 import sys
 from collections.abc import Callable
 
@@ -199,6 +200,10 @@ def _build_parser() -> argparse.ArgumentParser:
         data_actions.add_parser(
             "status", help="資料庫版本、程式版本與快照（預設）"
         ),
+        data_actions.add_parser(
+            "invalidate-access", help="完整備份還原後離線撤銷所有登入與應用金鑰"
+        ),
+        data_actions.add_parser("reconcile", help="離線列出待對帳的應用任務"),
         data_actions.add_parser("list", help="列出所有快照"),
         data_actions.add_parser(
             "backup", help="現在拍一份快照（不會被自動刪除）"
@@ -449,6 +454,20 @@ def _command_data(args: argparse.Namespace) -> int:
         return 1
     action = args.action or "status"
     try:
+        if action == "reconcile":
+            import json
+
+            from harness.web import reconciliation
+
+            count = 0
+            for row in reconciliation.findings(root):
+                print(json.dumps(row))
+                count += 1
+            print(
+                f"待對帳 {count} 筆。仍須核對呼叫端與外部操作紀錄。",
+                file=sys.stderr,
+            )
+            return 2 if count else 0
         if action == "backup":
             snapshot = datastore.create_snapshot(root)
             print(
@@ -460,9 +479,15 @@ def _command_data(args: argparse.Namespace) -> int:
             before = datastore.restore(root, args.name)
             print(f"已還原快照 {args.name}。")
             print(f"還原前的狀態另外存成 {before.name}，需要時可以再換回來。")
-            print("請重新啟動網頁版。")
+        elif action == "invalidate-access":
+            datastore.invalidate_restored_access(root)
+        if action in ("restore", "invalidate-access"):
+            print(
+                "已清除登入並撤銷應用金鑰。請先複核帳號、密碼、權限及外部"
+                "操作紀錄，再開放服務與發新金鑰。勿自動重送舊任務。"
+            )
             return 0
-    except datastore.DataError as error:
+    except (datastore.DataError, sqlite3.Error, OSError) as error:
         print(f"錯誤：{error}", file=sys.stderr)
         return 1
     if action == "status":

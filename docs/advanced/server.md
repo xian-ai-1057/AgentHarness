@@ -126,12 +126,9 @@ sudo systemctl enable --now harness
 
 ## 5. 更新版本 {#更新版本}
 
-```bash
-sudo -iu harness ~/venv/bin/pip install -U "git+https://github.com/xian-ai-1057/AgentHarness.git#subdirectory=python"
-sudo systemctl restart harness
-```
+先暫停流量、待在途工作結束，執行 `sudo systemctl stop harness`，完整備份專案、環境設定和服務設定，保留已驗證的舊版虛擬環境。將新版裝在另一個虛擬環境，用副本測試後才切換 systemd 的 ExecStart。更新設定後執行 `sudo systemctl daemon-reload` 和 `sudo systemctl start harness`，從 `journalctl -u harness` 確認啟動結果。
 
-不需要先備份。新版第一次啟動時，會先把資料庫與設定檔自動快照到專案的 `.harness/backups/`（只留最近 3 份），再自動升級資料庫，`journalctl -u harness` 看得到「已自動備份資料庫與設定」。更新後有問題時，先 `sudo systemctl stop harness`，再在專案資料夾執行 `pyharness data list` 找出升級前的快照、`pyharness data restore <名稱>` 還原，最後重新啟動。細節見[快速部署 → 更新版本](/guide/deploy#更新版本)。快照和資料在同一顆硬碟上，整台主機的備份仍要另外做（備份專案資料夾即可）。
+換版的自動快照只涵蓋資料庫和部分設定。回滾時優先驗證舊程式能否搭配現有資料使用。需要還原資料時，保持停機並參照[資料還原與對帳](/guide/deploy#資料還原)，以服務帳號執行新版 `pyharness data` 指令，將 `-p` 指向還原專案。完整備份副本需執行 `invalidate-access`，兩種還原都需執行 `reconcile` 並複核授權和外部操作。
 
 ## 正式上線前的安全設定 {#正式上線前的安全設定}
 

@@ -177,17 +177,23 @@ export function NewChat() {
   const enabled = optionsEnabled(project);
   const folder = activeFolder(project, chosenFolder);
   const sessionOptions: Partial<SessionOptions> | undefined = enabled
-    ? { ...options, ...(folder ? { folder } : {}) }
+    ? {
+        ...options,
+        ...(agent.team
+          ? { skills: [], knowledge: null, disabledSkills: [] }
+          : {}),
+        ...(folder ? { folder } : {}),
+      }
     : folder
       ? { folder }
       : undefined;
   const composerOptions: ComposerOptions | undefined = enabled
     ? {
         models: project.models ?? [],
-        skills: choosableSkills(project, agent),
-        defaultSkills: agentDefaultSkills(project, agent),
+        skills: agent?.team ? [] : choosableSkills(project, agent),
+        defaultSkills: agent?.team ? [] : agentDefaultSkills(project, agent),
         tools: agentTools(project, agent),
-        knowledgeBases: project.knowledgeBases ?? [],
+        knowledgeBases: agent?.team ? [] : (project.knowledgeBases ?? []),
         defaultKnowledge: agentKnowledge(project, agent),
         value: options,
         fallbackModel: agent.model,
@@ -238,7 +244,16 @@ export function NewChat() {
           onChange={(event) => {
             setAgentName(event.target.value);
             // 換 agent 後工具清單不同，工具選擇重新來過。
-            setOptions((current) => ({ ...current, tools: null }));
+            const next = project.agents.find(
+              (item) => item.name === event.target.value,
+            );
+            setOptions((current) => ({
+              ...current,
+              tools: null,
+              ...(next?.team
+                ? { skills: [], knowledge: null, disabledSkills: [] }
+                : {}),
+            }));
           }}
         >
           {mine.length > 0 ? (
@@ -257,8 +272,9 @@ export function NewChat() {
       <span className="select-chip">agent：{agentLabel(agent)}</span>
     );
   // 自建的 agent 有開場建議時，取代一般的建議。
-  const starters = agent.custom?.starters.length
-    ? agent.custom.starters.map((text) => ({ label: text, text }))
+  const suggestions = (agent.custom ?? agent.team)?.starters;
+  const starters = suggestions?.length
+    ? suggestions.map((text) => ({ label: text, text }))
     : SUGGESTIONS;
 
   return (
@@ -287,7 +303,7 @@ export function NewChat() {
                     </button>
                   </div>
                 )}
-                {agent.custom ? (
+                {agent.custom || agent.team ? (
                   <div className="ch-agent-intro anim-in">
                     <span
                       className="agent-avatar agent-avatar-lg"
@@ -299,13 +315,15 @@ export function NewChat() {
                     {agent.description && (
                       <p className="ch-agent-desc">{agent.description}</p>
                     )}
-                    <Link
-                      to={`/agents/${agent.custom.id}`}
-                      className="btn btn-ghost btn-sm ch-agent-edit"
-                    >
-                      <GearIcon size={14} />
-                      編輯這個 Agent
-                    </Link>
+                    {agent.custom && (
+                      <Link
+                        to={`/agents/${agent.custom.id}`}
+                        className="btn btn-ghost btn-sm ch-agent-edit"
+                      >
+                        <GearIcon size={14} />
+                        編輯這個 Agent
+                      </Link>
+                    )}
                   </div>
                 ) : (
                   <h1 className="ch-greeting anim-in">今天要做什麼？</h1>

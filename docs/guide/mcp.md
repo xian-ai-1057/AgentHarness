@@ -4,6 +4,14 @@
 
 Python 版需要先安裝 MCP 套件：`pip install "mcp>=2"`。
 
+## 外部 Agent 與單次核准（Python Web）
+
+部署端可把 `HARNESS_EXTERNAL_AGENTS` 設為核可清單的檔案路徑。管理者在「管理平台 → MCP 工具」選擇核可端點，再到「群組」確認哪些人可使用。每次傳送都會顯示目的地、對話分級和完整文字，應用金鑰無法代為同意。這項限制適用於 Web 掛載，靜態 MCP 由部署人員另行管理。
+
+可參考專案的 `python/examples/external-agents.yaml` 及 `python/examples/agent_mcp.py`。部署和操作步驟見 `python/README.md` 的「接入外部 Agent」。
+
+<img src="/images/external-approval.png" alt="手機上的單次確認，顯示外部試算助手 calculator、對話尚未分級、傳送上限 public 和將送出的算式 327 + 456" width="390" height="844" loading="lazy">
+
 ## 設定
 
 ```yaml

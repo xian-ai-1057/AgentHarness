@@ -34,9 +34,10 @@ harness.yaml 範例：
 
 import contextvars
 import dataclasses
+import itertools
 from collections.abc import AsyncIterator
 from collections.abc import Callable
-from collections.abc import Sequence
+from collections.abc import Iterable
 from typing import Any
 
 from harness import datatypes
@@ -52,6 +53,7 @@ DEFAULT_LEVELS = (
 _FIELDS = {
     "levels",
     "defaultClearance",
+    "inputLevel",
     "models",
     "routeTo",
     "personalKnowledge",
@@ -87,6 +89,7 @@ class Policy:
             表示最高等級（不限制）。
         route_to: 資料超過目前模型的等級時改用的模型；None 表示從
             候選模型裡挑第一個可以處理的。
+        input_level: 每輪輸入與題庫評測在首次模型呼叫前套用的最低等級。
         personal_knowledge: 個人知識庫的等級；None 表示沒有分級。
         toolsets: 工具組的等級，以工具組名稱為鍵。
     """
@@ -97,6 +100,7 @@ class Policy:
     route_to: str | None = None
     personal_knowledge: str | None = None
     toolsets: dict[str, str] = dataclasses.field(default_factory=dict)
+    input_level: str | None = None
 
     def rank(self, level: str | None) -> int:
         """等級的高低（0 是最低）；None 或不認得的等級是 -1（沒有分級）。"""
@@ -125,10 +129,20 @@ class Policy:
         """模型能不能處理這個等級（rank）的資料。"""
         return rank < 0 or self.clearance(model) >= rank
 
-    def pick(self, rank: int, candidates: Sequence[str] = ()) -> str | None:
+    def pick(
+        self,
+        rank: int,
+        candidates: Iterable[str] = (),
+        *,
+        permitted: frozenset[str] | None = None,
+    ) -> str | None:
         """可以處理這個等級的模型：先看 routeTo，再依序看 candidates。"""
-        for model in (self.route_to, *candidates):
-            if model and self.allows(model, rank):
+        for model in itertools.chain((self.route_to,), candidates):
+            if (
+                model
+                and (permitted is None or model in permitted)
+                and self.allows(model, rank)
+            ):
                 return model
         return None
 
@@ -139,6 +153,8 @@ class Policy:
                 {"id": item.id, "name": item.name} for item in self.levels
             ]
         }
+        if self.input_level:
+            found["inputLevel"] = self.input_level
         if self.default_clearance:
             found["defaultClearance"] = self.default_clearance
         if self.models:
@@ -213,6 +229,7 @@ def load_policy(config: Any) -> Policy | None:
         default_clearance=level(
             config.get("defaultClearance"), "defaultClearance"
         ),
+        input_level=level(config.get("inputLevel"), "inputLevel"),
         route_to=str(route) if route else None,
         personal_knowledge=level(
             config.get("personalKnowledge"), "personalKnowledge"
@@ -275,6 +292,9 @@ class Tracker:
     model: str | None = None
     routed: bool = False
 
+    def __post_init__(self) -> None:
+        self.note(self.policy.input_level, "輸入最低等級")
+
     @property
     def rank(self) -> int:
         return self.policy.rank(self.level)
@@ -331,12 +351,37 @@ def classified_tool(
     return dataclasses.replace(item, func=run)
 
 
+def check_retrieval(
+    policy: Policy | None, level: str | None, model: str | None
+) -> None:
+    """Embedding、Rerank 不可換成對話模型。考量來源、輸入及本輪先前的資料。"""
+    tracker = current()
+    if tracker is not None:
+        if policy is not None and tracker.policy != policy:
+            raise ClassificationError("資料分級已變更，請重新執行搜尋。")
+        policy = tracker.policy
+    if policy is None:
+        return
+    rank = max(
+        policy.rank(level),
+        policy.rank(policy.input_level),
+        tracker.rank if tracker is not None else -1,
+    )
+    if rank >= 0 and (not model or not policy.allows(model, rank)):
+        raise ClassificationError(
+            f"檢索模型「{model or '未命名'}」不能處理"
+            f"「{policy.levels[rank].name}」"
+            "等級的資料，已停止呼叫。請改用核可的檢索模型或關閉該檢索功能。"
+        )
+
+
 def routed_model_fn(
     model_fn: llm.ModelFn,
     tracker: Tracker,
-    candidates: Callable[[], Sequence[str]] = tuple,
+    candidates: Callable[[], Iterable[str]] = tuple,
     on_route: Callable[[str, str], None] | None = None,
     subject: str = "這段對話",
+    permitted: Callable[[], frozenset[str] | None] | None = None,
 ) -> llm.ModelFn:
     """包一層模型函式：呼叫前檢查目前的模型能不能處理碰過的資料。
 
@@ -346,6 +391,7 @@ def routed_model_fn(
         candidates: 改用模型時依序考慮的模型（routeTo 優先）。
         on_route: 改用模型時呼叫（原本的模型, 改用的模型），例如通知
             瀏覽器。
+        permitted: 中台明列的可用模型，限制原模型及所有備援（含 routeTo）。
         subject: 錯誤訊息的主詞，例如「這段對話」「這次評測」。
 
     Returns:
@@ -361,8 +407,9 @@ def routed_model_fn(
         policy = tracker.policy
         rank = tracker.rank
         chosen = model
+        allowed = permitted() if permitted else None
         if not policy.allows(model, rank):
-            chosen = policy.pick(rank, list(candidates()))
+            chosen = policy.pick(rank, candidates(), permitted=allowed)
             if chosen is None:
                 raise ClassificationError(
                     f"{subject}用到「{policy.name(tracker.level)}」等級的資料"
@@ -370,6 +417,10 @@ def routed_model_fn(
                     "可以處理這個等級的模型，已經停止，資料沒有送出。請管理者"
                     "在管理平台的「資料分級」指定可以處理的模型（例如地端模型）。"
                 )
+        elif allowed is not None and model not in allowed:
+            raise ClassificationError(
+                f"{subject}沒有使用這個模型的權限，已經停止。"
+            )
         tracker.routed = chosen != model
         tracker.model = chosen
         if tracker.routed and on_route is not None:

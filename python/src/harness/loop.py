@@ -61,6 +61,7 @@ class _EventRelay:
         queue: asyncio.Queue[datatypes.Event] = asyncio.Queue()
         self._queue = queue
         task = asyncio.ensure_future(work)
+        getter = None
         try:
             while not task.done():
                 getter = asyncio.ensure_future(queue.get())
@@ -76,8 +77,16 @@ class _EventRelay:
             yield _Finished(task.result())
         finally:
             self._queue = None
-            if not task.done():
-                task.cancel()
+            # 在 asyncio.wait 期間取消時，等待事件的 task 也須一起回收。
+            pending = [
+                item
+                for item in (task, getter)
+                if item is not None and not item.done()
+            ]
+            for item in pending:
+                item.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
 
 
 @dataclasses.dataclass

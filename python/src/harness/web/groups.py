@@ -210,6 +210,14 @@ class GroupStore:
             members = _members(db)
         return [_group(row, members.get(row["id"], ())) for row in rows]
 
+    def resource_group(self, group_id: str) -> Group | None:
+        """只讀資源，避免每次應用呼叫都載入全站成員。"""
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM access_groups WHERE id=?", (group_id,)
+            ).fetchone()
+        return _group(row, ()) if row else None
+
     def get_group(self, group_id: str) -> Group | None:
         """依識別碼找群組，找不到時為 None。"""
         return next(
@@ -343,7 +351,14 @@ class GroupStore:
         """這個人可以使用的資源：所屬群組的聯集；管理者不受限制。"""
         if user.is_admin:
             return FULL_ACCESS
-        return union(self.groups_of(user.id))
+        # 對話只需要權限聯集，不需為每個請求載入全站的成員名單。
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT * FROM access_groups WHERE id = ? OR id IN "
+                "(SELECT group_id FROM group_members WHERE user_id = ?)",
+                (EVERYONE_ID, user.id),
+            ).fetchall()
+        return union([_group(row, ()) for row in rows])
 
     def _require(self, group_id: str) -> Group:
         group = self.get_group(group_id)

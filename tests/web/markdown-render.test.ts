@@ -3,6 +3,10 @@
  * 用和畫面一樣的 remark 外掛解析，檢查得到的節點。
  */
 
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import Markdown from "react-markdown";
+import rehypeKatex from "rehype-katex";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { describe, expect, it } from "vitest";
@@ -119,5 +123,40 @@ describe("單一 $ 的行內公式", () => {
     expect(prepareMath("$$r = \\frac{b}{a}$$\n比例 $r$ 和 $\\beta$")).toBe(
       "$$\nr = \\frac{b}{a}\n$$\n比例 $r$ 和 $$\\beta$$",
     );
+  });
+});
+
+describe("Markdown 到 KaTeX 的完整轉換", () => {
+  function render(text: string) {
+    return renderToStaticMarkup(
+      createElement(
+        Markdown,
+        {
+          remarkPlugins,
+          rehypePlugins: [
+            [
+              rehypeKatex,
+              { throwOnError: false, errorColor: "var(--warn-ink)" },
+            ],
+          ],
+        },
+        prepareMath(text),
+      ),
+    );
+  }
+  it("保留中文、金額與行內公式，區塊公式產生分數結構", () => {
+    const html = render(
+      "費用 NT$1,000，面積是 $x^2$。\n\n$$\n\\frac{1}{2}\n$$",
+    );
+    expect(html).toContain("費用 NT$1,000");
+    expect(html).toContain("<msup>");
+    expect(html).toContain("<mfrac>");
+    expect(html).toContain('class="katex-display"');
+    expect(html).not.toContain("katex-error");
+  });
+  it("錯誤公式仍可顯示原文與後續段落", () => {
+    const html = render("$$\n\\frac{1\n$$\n\n後續說明");
+    expect(html).toContain("katex-error");
+    expect(html).toContain("後續說明");
   });
 });

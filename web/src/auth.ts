@@ -98,6 +98,7 @@ export function adminSections(
   if (accountsMode(project) && project?.features?.groups) {
     sections.push("groups");
   }
+  if (project?.features?.capacity) sections.push("capacity");
   if (project?.features?.audit) sections.push("audit");
   return sections;
 }

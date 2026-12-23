@@ -91,14 +91,9 @@ class Harness:
         response = await self.client.get("/api/events")
 
         async def read() -> None:
-            buffer = ""
-            async for chunk in response.content.iter_any():
-                buffer += chunk.decode()
-                while "\n\n" in buffer:
-                    block, buffer = buffer.split("\n\n", 1)
-                    if block.startswith("data: "):
-                        self.events.append(json.loads(block[6:]))
-                        self._changed.set()
+            async for event in conftest.sse_events(response.content.iter_any()):
+                self.events.append(event)
+                self._changed.set()
 
         self._reader = asyncio.create_task(read())
         await self.wait_for("hello")
@@ -1648,10 +1643,12 @@ class TestProjectChoices:
             "audit": True,
             # 自建 Agent（本機模式也有，擁有者是本機使用者）。
             "userAgents": True,
+            "teamAgents": False,
             "mcpServers": True,
             # 管理平台的 Skills 與 Agent 頁。
             "skillAdmin": True,
             "agentAdmin": True,
+            "capacity": True,
             # 個人 skill 只在帳號模式（本機模式用公司 skill）。
             "personalSkills": False,
             # 知識庫的文件版本、題庫評測，以及管理平台的資料分級頁。
@@ -3171,3 +3168,72 @@ class TestExplainFailure:
         assert status == 400
         assert body["error"].startswith("連不上模型")
         assert "ModuleNotFoundError: No module named 'boto3'" in body["error"]
+
+
+@pytest.mark.parametrize("value", ["0", "-2", "1.5", ""])
+def test_invalid_capacity_is_rejected(tmp_path, monkeypatch, value):
+    monkeypatch.setenv("HARNESS_MAX_RUNS", value)
+    loaded = project_lib.load_project(make_project(tmp_path))
+    try:
+        with pytest.raises(ValueError, match="HARNESS_MAX_RUNS"):
+            server_lib.create_app(loaded)
+    finally:
+        loaded.close()
+
+
+async def test_capacity_immediate_cancel_and_retry(
+    tmp_path, fake_model, monkeypatch
+):
+    monkeypatch.setenv("HARNESS_MAX_RUNS", "1")
+    loaded = project_lib.load_project(make_project(tmp_path))
+    model = fake_model(
+        [RuntimeError("model error"), conftest.text_response("ok")]
+    )
+    ws = workspace_lib.Workspace(loaded, model_fn=model)
+    try:
+        first = ws.start_run(LOCAL, "cancel")["id"]
+        task = ws._states[first].task
+        ws.stop(LOCAL, first)
+        await asyncio.gather(task, return_exceptions=True)
+        assert ws.capacity.active == 0 and ws._states[first].status == "stopped"
+        retry = ws.start_run(LOCAL, "retry")["id"]
+        await asyncio.gather(ws._states[retry].task)
+        assert ws.capacity.active == 0 and ws._states[retry].status == "error"
+        busy = ws.start_run(LOCAL, "other")["id"]
+        for attempt in (
+            lambda: ws.retry(LOCAL, retry),
+            lambda: ws.compact(LOCAL, retry),
+            lambda: ws.start_run(LOCAL, "extra", session_id=retry),
+        ):
+            with pytest.raises(workspace_lib.WebError) as caught:
+                attempt()
+            assert caught.value.status == 503
+        assert ws._states[retry].compact_request is None
+        ws.stop(LOCAL, busy)
+        await asyncio.gather(ws._states[busy].task, return_exceptions=True)
+        ws.retry(LOCAL, retry)
+        await asyncio.gather(ws._states[retry].task)
+        assert ws.capacity.active == 0
+        assert ws._states[retry].status == "done"
+    finally:
+        await ws.close()
+        loaded.close()
+
+
+async def test_sse_approval_across_utf8_boundaries():
+    event = {"type": "approval", "arguments": {"text": "試算結果 🧮"}}
+    data = (
+        ": ping\n\ndata: "
+        + json.dumps(event, ensure_ascii=False)
+        + "\n\ndata: {}\n\n"
+    ).encode()
+
+    async def chunks(cut):
+        yield data[:cut]
+        yield data[cut:]
+
+    for cut in range(1, len(data)):
+        assert [e async for e in conftest.sse_events(chunks(cut))] == [
+            event,
+            {},
+        ]

@@ -45,7 +45,11 @@ import type {
   PermissionSettings,
   PersonalKnowledgeBase,
   ProjectInfo,
+  ReviewAction,
+  ReviewQueue,
+  RunCapacity,
   SearchResult,
+  ServiceApp,
   SessionDetail,
   SessionOptions,
   SessionSummary,
@@ -106,6 +110,21 @@ async function request<T>(
 }
 
 export const api = {
+  serviceApps: () => request<{ apps: ServiceApp[] }>("GET", "/admin/apps"),
+  issueApp: (body: {
+    name: string;
+    days: number;
+    releaseId: string;
+    revision: number;
+    canCancel: boolean;
+  }) =>
+    request<{ id: string; token: string; expiresAt: number }>(
+      "POST",
+      "/admin/apps",
+      body,
+    ),
+  revokeApp: (id: string) => request("DELETE", `/admin/apps/${id}`),
+  capacity: () => request<RunCapacity>("GET", "/admin/capacity"),
   project: () => request<ProjectInfo>("GET", "/project"),
   sessions: () => request<SessionSummary[]>("GET", "/sessions"),
   session: (id: string) => request<SessionDetail>("GET", `/sessions/${id}`),
@@ -261,6 +280,15 @@ export const api = {
     request<McpTestResult>("POST", "/admin/mcp/test", server),
 
   // 自建 Agent（features.userAgents）。
+  submitAgent: (id: string, updatedAt: number) =>
+    request("POST", `/agents/${id}/submit`, { updatedAt }),
+  reviewQueue: () => request<ReviewQueue>("GET", "/admin/releases"),
+  reviewAgent: (
+    id: string,
+    revision: number,
+    action: ReviewAction,
+    groupId?: string,
+  ) => request("POST", `/admin/releases/${id}`, { revision, action, groupId }),
   userAgents: () => request<UserAgentList>("GET", "/agents"),
   createUserAgent: (agent: UserAgentInput) =>
     request<UserAgentInfo>("POST", "/agents", agent),

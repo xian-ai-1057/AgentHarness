@@ -38,6 +38,7 @@ def describe(project: project_lib.Project) -> dict[str, Any]:
                 )
             )
         ],
+        "inputLevel": policy.input_level if policy else None,
         "defaultClearance": policy.default_clearance if policy else None,
         "models": dict(policy.models) if policy else {},
         "routeTo": policy.route_to if policy else None,
@@ -158,7 +159,12 @@ def _checked_block(body: dict[str, Any]) -> dict[str, Any]:
             )
         levels.append({"id": level_id, "name": name})
     block: dict[str, Any] = {"levels": levels}
-    for key in ("defaultClearance", "routeTo", "personalKnowledge"):
+    for key in (
+        "defaultClearance",
+        "inputLevel",
+        "routeTo",
+        "personalKnowledge",
+    ):
         value = body.get(key)
         if value is not None and not isinstance(value, str):
             raise ClassificationAdminError(f"{key} 必須是文字")

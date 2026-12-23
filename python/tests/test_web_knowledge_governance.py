@@ -295,3 +295,141 @@ class TestClassification:
         assert "classification" not in config["knowledgeBases"]["it"]
         assert bad == 400 and "top-secret" in error["error"]
         assert refused == 403
+
+
+async def test_input_minimum_from_admin_before_first_call(site):
+    s = await site(
+        extra=CLASSIFIED,
+        prepare=kb_tests.add_documents,
+        script=[conftest.text_response("已讀"), conftest.text_response("再讀")],
+    )
+    boss = await s.login("boss", password_of("boss"))
+    _, settings = await boss.api("GET", "/admin/classification")
+    status, saved = await boss.api(
+        "PUT",
+        "/admin/classification",
+        {**settings, "inputLevel": "confidential"},
+    )
+    assert status == 200
+    _, first = await boss.api("POST", "/sessions", {"text": "新對話"})
+    detail = await boss.wait_idle(first["id"])
+    assert [r["model"] for r in s.model.requests] == ["local-gemma"]
+    assert saved["inputLevel"] == "confidential"
+    assert detail["summary"]["classification"]["level"] == "confidential"
+    config = yaml.safe_load((s.root / "harness.yaml").read_text())
+    assert config["dataClassification"]["inputLevel"] == "confidential"
+    # 調降新輸入的等級，原有對話仍保有較高等級。
+    await boss.api(
+        "PUT", "/admin/classification", {**saved, "inputLevel": "internal"}
+    )
+    await boss.api(
+        "POST", f"/sessions/{first['id']}/messages", {"text": "第二輪"}
+    )
+    await boss.wait_idle(first["id"])
+    assert [r["model"] for r in s.model.requests] == ["local-gemma"] * 2
+    bad, _ = await boss.api(
+        "PUT", "/admin/classification", {**saved, "inputLevel": "missing"}
+    )
+    assert bad == 400
+
+
+async def test_disallowed_route_stops_chat_and_eval_before_dispatch(
+    site, monkeypatch
+):
+    s = await site(
+        extra=CLASSIFIED.replace(
+            "name: 人資規章",
+            "name: 人資規章\n    classification: confidential",
+        ),
+        agent=KNOWLEDGE_AGENT,
+        prepare=kb_tests.add_documents,
+        script=[*kb_tests.search_script(), conftest.text_response("禁止")],
+    )
+    boss = await s.login("boss", password_of("boss"))
+    workspace = workspace_of(s)
+    monkeypatch.setattr(
+        workspace, "_allowed_models", lambda _: frozenset([llm.default_model()])
+    )
+    _, created = await boss.api(
+        "POST", "/sessions", {"text": "特休", "options": {"knowledge": ["hr"]}}
+    )
+    detail = await boss.wait_idle(created["id"])
+    assert [req["model"] for req in s.model.requests] == [llm.default_model()]
+    assert detail["summary"]["status"] == "error"
+    await boss.api(
+        "POST",
+        "/knowledge/hr/eval/questions",
+        {"question": "特休", "sources": "leave.md"},
+    )
+    status, _ = await boss.api(
+        "POST", "/knowledge/hr/eval/run", {"answerModel": llm.default_model()}
+    )
+    assert status == 201
+    found = await wait_eval(boss, "hr")
+    assert "已經停止" in found["runs"][0]["error"]
+    assert len(s.model.requests) == 1
+
+
+async def test_eval_checks_input_and_model_access_again_before_judging(
+    site, monkeypatch
+):
+    s = await site(
+        extra=CLASSIFIED + "  inputLevel: confidential\n",
+        prepare=kb_tests.add_documents,
+        script=[
+            conftest.text_response("三天[1]"),
+            conftest.text_response("禁止"),
+        ],
+    )
+    boss = await s.login("boss", password_of("boss"))
+    ws = workspace_of(s)
+
+    def grants(_):
+        return frozenset([llm.default_model()]) if s.model.requests else None
+
+    monkeypatch.setattr(ws, "_allowed_models", grants)
+    await boss.api(
+        "POST",
+        "/knowledge/hr/eval/questions",
+        {"question": "特休", "sources": "leave.md", "answer": "三天"},
+    )
+    status, _ = await boss.api(
+        "POST", "/knowledge/hr/eval/run", {"answerModel": llm.default_model()}
+    )
+    assert status == 201
+    found = await wait_eval(boss, "hr")
+    assert [r["model"] for r in s.model.requests] == ["local-gemma"]
+    assert "已經停止" in found["runs"][0]["error"]
+
+
+async def test_input_floor_no_eligible_model(site):
+    s = await site(
+        extra="dataClassification: {inputLevel: confidential, "
+        "defaultClearance: internal}\n",
+        script=[conftest.text_response("禁止")],
+    )
+    boss = await s.login("boss", password_of("boss"))
+    _, session = await boss.api("POST", "/sessions", {"text": "合成輸入"})
+    detail = await boss.wait_idle(session["id"])
+    assert detail["summary"]["status"] == "error"
+    assert not s.model.requests
+
+
+async def test_admin_search_denied_before_embedding(site, monkeypatch):
+    async def remote(*args):
+        raise AssertionError("不該送出")
+
+    monkeypatch.setattr(llm, "embed", remote)
+    extra = CLASSIFIED.replace(
+        "name: 人資規章",
+        "name: 人資規章\n    embeddingModel: embed-test\n"
+        "    classification: confidential",
+    )
+    s = await site(extra=extra, prepare=kb_tests.add_documents)
+    boss = await s.login("boss", password_of("boss"))
+    _, settings = await boss.api("GET", "/admin/classification")
+    assert settings["retrievalModels"] == ["embed-test"]
+    status, result = await boss.api(
+        "POST", "/knowledge/hr/search", {"query": "特休"}
+    )
+    assert status == 403 and "embed-test" in result["error"]

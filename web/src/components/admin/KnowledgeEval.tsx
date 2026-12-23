@@ -322,6 +322,8 @@ function SummaryLine({
       通過 {summary.passed}/{summary.total}（{percent(summary.passRate)}）·
       命中率 {percent(summary.hitRate)} · MRR{" "}
       {summary.mrr === null ? "—" : summary.mrr.toFixed(2)}
+      {summary.citationRate != null &&
+        ` · 引用檢查 ${percent(summary.citationRate)}`}
       {run.mode === "answer" && ` · 評測回答（${run.settings.answerModel}）`}
     </span>
   );
@@ -457,6 +459,12 @@ function RunDetail({
               : run.summary.mrr.toFixed(2)
           }
         />
+        {run.mode === "answer" && run.summary?.citationCount !== undefined && (
+          <Stat
+            label={`引用檢查（${run.summary.citationCount} 題）`}
+            value={percent(run.summary.citationRate)}
+          />
+        )}
         <Stat
           label="退步"
           value={String(run.regressions.length)}
@@ -471,6 +479,11 @@ function RunDetail({
         {settings.chunking === "regulation" ? "依條文" : "依段落"}{" "}
         {settings.chunkSize} 字 · {settings.documents} 份文件
       </p>
+      {run.mode === "answer" && run.summary?.citationCount !== undefined && (
+        <p className="subtle">
+          引用檢查涵蓋編號、指定來源與片段關鍵字。填寫參考答案後，模型才會判斷原文能否支持回答。
+        </p>
+      )}
       {run.error && (
         <div className="inline-error" role="alert">
           {run.error}
@@ -519,6 +532,17 @@ function RunDetail({
               </ul>
             )}
             {item.answer && <p className="kb-hit-text">回答：{item.answer}</p>}
+            {item.citation_valid != null && (
+              <div className="member-meta">
+                引用檢查{item.citation_valid ? "通過" : "未通過"} ·
+                原文支持（模型判斷）
+                {item.supported == null
+                  ? "未判定"
+                  : item.supported
+                    ? "是"
+                    : "否"}
+              </div>
+            )}
             {item.hits.length > 0 && (
               <details>
                 <summary className="member-meta">
@@ -642,7 +666,7 @@ function QuestionDialog({
           <Field
             label="應該出現的關鍵字"
             placeholder="例如：七天、滿一年"
-            hint="全部出現在找到的片段裡才算通過（評測回答時看回答）。"
+            hint="每個字詞都要在符合來源的片段中找到。評測回答時，回答與引用片段都要有這些字詞。"
             value={draft.keywords}
             onChange={(event) => edit({ keywords: event.target.value })}
           />
@@ -652,7 +676,7 @@ function QuestionDialog({
               id={answerId}
               className="field"
               rows={3}
-              placeholder="用模型評測回答時，請模型比對重點是否一致"
+              placeholder="讓模型比對答案，並檢查引用原文是否支持回答"
               value={draft.answer}
               onChange={(event) => edit({ answer: event.target.value })}
             />

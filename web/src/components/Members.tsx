@@ -28,8 +28,6 @@ import { api } from "../api.ts";
 import { currentUser, memberFormErrors, ROLE_LABELS } from "../auth.ts";
 import { formatAgo, useNow } from "../format.ts";
 import { refreshProject, useStore } from "../store.ts";
-import { COPY_LABELS, useCopy } from "./chat/copy.ts";
-import { CopyIcon } from "./chat/icons.tsx";
 import {
   CheckIcon,
   CrossIcon,
@@ -43,6 +41,7 @@ import {
 import { ConfirmDialog, Modal } from "./shell/Dialog.tsx";
 import { Field } from "./shell/Field.tsx";
 import { FloatingMenu } from "./shell/FloatingMenu.tsx";
+import { IssuedSecret } from "./shell/IssuedSecret.tsx";
 import { Avatar } from "./shell/UserMenu.tsx";
 
 type Pending =
@@ -373,9 +372,11 @@ export function Members() {
         )}
       {issued &&
         createPortal(
-          <PasswordDialog
+          <IssuedSecret
             title={issued.title}
-            password={issued.password}
+            secret={issued.password}
+            label="密碼"
+            note="這組密碼只會顯示這一次，請交給對方，登入後可以自己修改。"
             onClose={() => setIssued(undefined)}
           />,
           document.body,
@@ -669,7 +670,7 @@ function DeleteMemberDialog({
     >
       <p>
         帳號會被刪除，連同他的對話、記憶、我的檔案、個人知識庫與自建 Agent
-        一起清掉，<strong>無法復原</strong>。稽核紀錄會保留。
+        草稿一起清掉，<strong>無法復原</strong>。送審版本與稽核紀錄會保留。
       </p>
       <p>只是暫時不讓他登入、想保留資料的話，請改用「停用」。</p>
       <Field
@@ -682,59 +683,5 @@ function DeleteMemberDialog({
         onChange={(event) => setTyped(event.target.value)}
       />
     </ConfirmDialog>
-  );
-}
-
-/** 只顯示一次的密碼，附複製按鈕。 */
-function PasswordDialog({
-  title,
-  password,
-  onClose,
-}: {
-  title: string;
-  password: string;
-  onClose: () => void;
-}) {
-  const titleId = useId();
-  const copyRef = useRef<HTMLButtonElement>(null);
-  const [state, copy] = useCopy();
-  return (
-    <Modal
-      onClose={onClose}
-      className="confirm-dialog"
-      labelledBy={titleId}
-      initialFocus={copyRef}
-    >
-      <h2 id={titleId} className="dialog-title">
-        {title}
-      </h2>
-      <div className="dialog-body">
-        <div className="issued-password">
-          <span className="sr-only">密碼：</span>
-          <code className="mono issued-code">{password}</code>
-          <button
-            ref={copyRef}
-            type="button"
-            className="btn btn-outline ch-btn-small"
-            onClick={() => copy(password)}
-          >
-            {state === "copied" ? (
-              <CheckIcon size={14} />
-            ) : (
-              <CopyIcon size={14} />
-            )}
-            <span aria-live="polite">{COPY_LABELS[state]}</span>
-          </button>
-        </div>
-        <p className="help issued-note">
-          這組密碼只會顯示這一次，請交給對方，登入後可以自己修改。
-        </p>
-      </div>
-      <div className="dialog-actions">
-        <button type="button" className="btn btn-accent" onClick={onClose}>
-          完成
-        </button>
-      </div>
-    </Modal>
   );
 }

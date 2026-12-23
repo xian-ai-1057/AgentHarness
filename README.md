@@ -90,6 +90,7 @@ litellm 直接連各家供應商。換模型只要改設定，不用改程式。
 | TypeScript 專案的工具 | 直接載入 `tools/*.ts` | 不支援 |
 | 可以嵌進 | Node.js 服務 | Python 服務（FastAPI、Streamlit…） |
 | 模型 | 任何 OpenAI 相容端點 | litellm（直接連供應商或連端點） |
+| 經核准呼叫外部 Agent | — | [MCP 清單、群組與逐次核准](python/README.md#接入外部-agent) |
 | 連接 MCP 伺服器 | 支援 | [支援](python/README.md#連接-mcp-伺服器) |
 | 網頁版 | `harness web` | [`pyharness web`](python/README.md#網頁版) |
 | Subagents 與 handoffs | 尚未支援 | [支援](python/README.md#多個-agent-協作) |
@@ -661,9 +662,10 @@ harness web --port 8080     # 換埠號
   [說明文件的「稽核紀錄」](https://agent-harness-docs-ten.vercel.app/guide/web#稽核紀錄)）。
 - **自建 Agent**（Python 版）：每個人在側欄的「Agent」頁建立自己的 agent：
   名稱、說明、指示、開場建議、預設模型，以及要用的工具、知識庫與技能。
-  只列出所屬群組開放的工具與知識庫，執行時也照群組再限制一次；只有自己
-  看得到（見
+  草稿僅供本人使用。帳號模式可送審，由另一位管理者核准後發布給指定群組。
+  [團隊版本與復原](docs/guide/web.md#團隊-agent)沿用使用者本身的權限（見
   [說明文件的「自建 Agent」](https://agent-harness-docs-ten.vercel.app/guide/web#自建-agent)）。
+- **[應用 API](python/README.md#應用-api)**（Python 版）可為已發布的團隊版本簽發獨立應用金鑰，支援執行、查詢、選配取消、去重與撤銷。提供 [OpenAPI 契約](python/examples/service-api.yaml)與 [Python 範例](python/examples/service_client.py)。
 - **知識庫頁**（Python 版）：側欄的「知識庫」列出群組開放的公司知識庫，
   每個人也能建立只有自己能用的個人知識庫、拖曳上傳文件，再「用這個知識庫
   開新對話」；數量與容量上限由管理者在 `harness.yaml` 設定（見

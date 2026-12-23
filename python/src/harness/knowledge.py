@@ -65,6 +65,7 @@ from xml.etree import ElementTree
 
 import yaml
 
+from harness import classification as classification_lib
 from harness import datatypes
 from harness import llm
 from harness import regulation
@@ -369,6 +370,8 @@ class Knowledge:
             DEFAULT_PARSERS，傳入的會蓋過同副檔名的預設解析器。
         exclude: 不讀取的子資料夾（例如放在這個知識庫資料夾裡的其他
             知識庫）。
+        policy: 檢查檢索模型是否可處理資料的分級政策。
+        level: 此知識庫的資料等級。
         warnings: 建立索引時略過的檔案與原因。
     """
 
@@ -391,6 +394,8 @@ class Knowledge:
         rerank_fn: RerankFn | None = None,
         parsers: dict[str, Parser] | None = None,
         exclude: Collection[str | pathlib.Path] = (),
+        policy: classification_lib.Policy | None = None,
+        level: str | None = None,
     ) -> None:
         if chunk_size < 100:
             raise ValueError("chunk_size 至少要 100")
@@ -420,6 +425,8 @@ class Knowledge:
                 "min_rerank_score 需要 reranker，請同時設定 reranker"
             )
         self.path = pathlib.Path(path) if path is not None else None
+        self._policy = policy
+        self._level = classification_lib.check_level(policy, level, "知識庫")
         self.embedding_model = embedding_model
         self.keyword_search = keyword_search
         self.chunk_size = chunk_size
@@ -1087,6 +1094,9 @@ class Knowledge:
     async def _rerank(self, query: str, hits: list[Hit]) -> list[Hit]:
         """用 reranker 重新評估候選，依相關度排序並套用門檻。"""
         documents = [f"{hit.chunk.citation}\n{hit.chunk.text}" for hit in hits]
+        classification_lib.check_retrieval(
+            self._policy, self._level, self.reranker
+        )
         if self._rerank_fn is not None:
             scores = await self._rerank_fn(query, documents)
         else:
@@ -1105,6 +1115,9 @@ class Knowledge:
 
     async def _embed(self, texts: list[str]) -> list[list[float]]:
         """呼叫 embedding 模型（或測試時注入的函式）。"""
+        classification_lib.check_retrieval(
+            self._policy, self._level, self.embedding_model
+        )
         if self._embed_fn is not None:
             return await self._embed_fn(texts)
         return await llm.embed(self.embedding_model, texts)
@@ -1549,8 +1562,6 @@ def _note_classification(
     bases: Sequence[KnowledgeBase], hits: list[Hit]
 ) -> None:
     """有結果來自分級的知識庫時，記下這一輪碰到的資料等級。"""
-    from harness import classification
-
     levels = {base.id: base.classification for base in bases}
     for hit in hits:
         level = levels.get(hit.base_id)
@@ -1558,7 +1569,7 @@ def _note_classification(
             name = next(
                 (b.name or b.id for b in bases if b.id == hit.base_id), ""
             )
-            classification.note(level, f"知識庫「{name}」")
+            classification_lib.note(level, f"知識庫「{name}」")
 
 
 def _next_number(context: datatypes.RunContext, hits: list[Hit]) -> int:

@@ -1581,7 +1581,7 @@ copy of the Program in return for a fee.
 
                      END OF TERMS AND CONDITIONS
 
-## katex - 0.16.47 (MIT)
+## katex - 0.19.1 (MIT)
 
 The MIT License (MIT)
 

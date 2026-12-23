@@ -504,7 +504,6 @@ class EvalRunner:
     Args:
         store: 題庫與紀錄。
         get_base: 依識別碼取得目前的知識庫（設定可能剛改過）。
-        model_fn_for: 評測回答時用的模型函式（依知識庫，套用資料分級）。
         on_finish: 評測結束後呼叫（知識庫識別碼, 紀錄），例如寫稽核紀錄。
         delay: 自動評測的等待秒數。
     """
@@ -513,13 +512,11 @@ class EvalRunner:
         self,
         store: EvalStore,
         get_base: Callable[[str], knowledge_lib.KnowledgeBase | None],
-        model_fn_for: Callable[[knowledge_lib.KnowledgeBase], llm.ModelFn],
         on_finish: Callable[[str, dict[str, Any]], None] | None = None,
         delay: float = AUTO_DELAY,
     ) -> None:
         self.store = store
         self._get_base = get_base
-        self._model_fn_for = model_fn_for
         self._on_finish = on_finish
         self._delay = delay
         self._tasks: dict[str, asyncio.Task[None]] = {}
@@ -563,6 +560,7 @@ class EvalRunner:
         answer_model: str | None = None,
         top_k: int = 5,
         caller: llm.Caller | None = None,
+        model_fn: llm.ModelFn | None = None,
     ) -> str:
         """開始評測，回傳紀錄的識別碼。
 
@@ -583,6 +581,8 @@ class EvalRunner:
         mode = "answer" if answer_model else "retrieval"
         settings = {**snapshot(base), "topK": top_k}
         if answer_model:
+            if model_fn is None:
+                raise EvalError("回答評測須提供套用權限與分級的模型函式")
             settings["answerModel"] = answer_model
         run_id = self.store.start_run(
             base_id, mode, trigger, started_by, settings
@@ -590,7 +590,14 @@ class EvalRunner:
         self._running[base_id] = run_id
         self._tasks[base_id] = asyncio.get_running_loop().create_task(
             self._execute(
-                base, run_id, mode, questions, top_k, answer_model, caller
+                base,
+                run_id,
+                mode,
+                questions,
+                top_k,
+                answer_model,
+                caller,
+                model_fn,
             )
         )
         return run_id
@@ -604,6 +611,7 @@ class EvalRunner:
         top_k: int,
         answer_model: str | None,
         caller: llm.Caller | None,
+        model_fn: llm.ModelFn | None,
     ) -> None:
         report = None
         error = None
@@ -615,7 +623,7 @@ class EvalRunner:
                 questions,
                 top_k=top_k,
                 answer_model=answer_model,
-                model_fn=self._model_fn_for(base) if answer_model else None,
+                model_fn=model_fn,
                 previous=previous["results"] if previous else None,
             )
         except asyncio.CancelledError:

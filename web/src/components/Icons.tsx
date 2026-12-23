@@ -308,3 +308,10 @@ export const LockIcon = (p: IconProps) => (
     <path d="M8 11V8a4 4 0 0 1 8 0v3" />
   </Svg>
 );
+
+export const CapacityIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3 18a10 10 0 1 1 18 0M12 15l5-6" />
+    <circle cx="12" cy="15" r="1" />
+  </Svg>
+);

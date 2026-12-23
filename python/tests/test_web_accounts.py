@@ -100,13 +100,8 @@ class Person:
         assert response.status == 200
 
         async def read() -> None:
-            buffer = ""
-            async for chunk in response.content.iter_any():
-                buffer += chunk.decode()
-                while "\n\n" in buffer:
-                    block, buffer = buffer.split("\n\n", 1)
-                    if block.startswith("data: "):
-                        self.events.append(json.loads(block[6:]))
+            async for event in conftest.sse_events(response.content.iter_any()):
+                self.events.append(event)
 
         self._reader = asyncio.create_task(read())
         await self.until(lambda: any(e["type"] == "hello" for e in self.events))
@@ -114,6 +109,9 @@ class Person:
     async def until(self, predicate) -> None:
         async with asyncio.timeout(3):
             while not predicate():
+                if self._reader and self._reader.done():
+                    self._reader.result()
+                    raise AssertionError("SSE 提早結束")
                 await asyncio.sleep(0.01)
 
     async def wait_for(self, kind: str, predicate=lambda event: True):
@@ -2309,3 +2307,81 @@ class TestHardening:
         # 重設別人的密碼不會換掉自己的 cookie。
         assert other.status == 200
         assert server_lib.COOKIE not in other.cookies
+
+
+class TestRunCapacity:
+    async def test_limits_and_admin_metrics(self, site, monkeypatch):
+        monkeypatch.setenv("HARNESS_MAX_RUNS", "2")
+        monkeypatch.setenv("HARNESS_MAX_RUNS_PER_USER", "1")
+        s = await site(
+            [conftest.tool_response(WRITE) for _ in range(2)]
+            + [conftest.text_response("ok")]
+        )
+        alice = await s.login("alice", password_of("alice"))
+        bob = await s.login("bob", password_of("bob"))
+        boss = await s.login("boss", password_of("boss"))
+        path = "/admin/capacity"
+        assert (await alice.api("GET", path))[0] == 403
+        assert (await s.anonymous().api("GET", path))[0] == 401
+        status, a = await alice.api("POST", "/sessions", {"text": "A"})
+        assert status == 201
+        status, _ = await alice.api(
+            "POST", f"/sessions/{a['id']}/messages", {"text": "again"}
+        )
+        assert status == 409
+        response = await s.client.post(
+            "/api/sessions", headers=alice.headers, json={"text": "A2"}
+        )
+        assert response.status == 429 and response.headers["Retry-After"] == "1"
+        await response.read()
+        status, b = await bob.api("POST", "/sessions", {"text": "B"})
+        assert status == 201
+        status, _ = await boss.api("POST", "/sessions", {"text": "C"})
+        assert status == 503
+        assert (await boss.api("GET", "/sessions"))[1] == []
+        assert len((await alice.api("GET", "/sessions"))[1]) == 1
+        status, metrics = await boss.api("GET", path)
+        assert status == 200
+        assert metrics == dict(
+            maxRuns=2,
+            maxRunsPerUser=1,
+            maxRunsPerApp=1,
+            rejectedPerApp=0,
+            active=2,
+            peak=2,
+            started=2,
+            rejectedGlobal=1,
+            rejectedPerUser=1,
+            slowStreams=0,
+        )
+        # 兩個工具請求都已送到核准階段，再取消以免假模型劇本錯位。
+        for person, session in [(alice, a), (bob, b)]:
+            detail = await person.wait_idle(session["id"])
+            assert detail["summary"]["status"] == "waiting"
+        for person, session in [(alice, a), (bob, b)]:
+            await person.api("POST", f"/sessions/{session['id']}/stop", {})
+            await person.wait_idle(session["id"])
+        assert (await boss.api("GET", path))[1]["active"] == 0
+        status, c = await boss.api("POST", "/sessions", {"text": "C"})
+        assert status == 201
+        assert (await boss.wait_idle(c["id"]))["summary"]["status"] == "done"
+
+    async def test_overflow_reconnect_and_listener_isolation(self, site):
+        s = await site()
+        alice = await s.login("alice", password_of("alice"))
+        bob = await s.login("bob", password_of("bob"))
+        workspace = s.client.server.app[server_lib._WORKSPACE]
+        response = await s.client.get("/api/events", headers=alice.headers)
+        assert b"hello" in await response.content.readuntil(b"\n\n")
+        await bob.listen()
+        owner = user_id(s.root, "alice")
+        for _ in range(300):
+            workspace._emit({"type": "categories"}, owner)
+        async with asyncio.timeout(2):
+            await response.read()
+        assert workspace.capacity.slow_streams == 1
+        await alice.listen()
+        workspace.refresh_project()
+        await alice.wait_for("project")
+        await bob.wait_for("project")
+        assert not any(e["type"] == "categories" for e in bob.events)

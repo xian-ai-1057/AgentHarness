@@ -1,6 +1,8 @@
 """共用的 fixture 與測試輔助函式。"""
 
 import json
+from collections.abc import AsyncIterable
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
@@ -111,3 +113,14 @@ def context(tmp_path):
     return datatypes.RunContext(
         agent_name="test", workdir=tmp_path, session_id="s1"
     )
+
+
+async def sse_events(chunks: AsyncIterable[bytes]) -> AsyncIterator[dict]:
+    """模擬瀏覽器讀取本專案的單行 SSE。網路分段可能落在中文字中間。"""
+    buffer = b""
+    async for chunk in chunks:
+        buffer += chunk
+        while b"\n\n" in buffer:
+            block, buffer = buffer.split(b"\n\n", 1)
+            if block.startswith(b"data: "):
+                yield json.loads(block[6:])

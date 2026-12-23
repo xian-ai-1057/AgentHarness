@@ -164,6 +164,7 @@ export interface Approval {
   preview?: FilePreview;
   /** 每次都要核准（ontology 的 run_action）：只能允許這一次或拒絕。 */
   onceOnly?: boolean;
+  external?: { name: string; maxLevel: string; level: string | null };
   /** run_action 要執行的動作，給人看的內容。 */
   action?: ApprovalAction;
 }
@@ -368,6 +369,7 @@ export interface ServerFeatures {
    * 所屬群組開放的工具組與知識庫（見 UserAgentInfo）。
    */
   userAgents?: boolean;
+  teamAgents?: boolean;
   /**
    * 管理者掛載的 MCP 伺服器（Python 版）：管理平台的「MCP」頁可以新增
    * 遠端 MCP 伺服器，工具和其他工具組一樣依存取群組開放（見 McpServerInfo）。
@@ -377,6 +379,8 @@ export interface ServerFeatures {
   skillAdmin?: boolean;
   /** 管理平台的「Agent」頁：新增與修改公司的 agent（agents/*.md）。 */
   agentAdmin?: boolean;
+  /** Python Web 程序的對話容量與超載統計。 */
+  capacity?: boolean;
   /** 個人 skill（帳號模式）：每個人在 /skills 建立自己的 skill。 */
   personalSkills?: boolean;
   /** 知識庫的文件版本、生效期間與題庫回歸評測（Python 版）。 */
@@ -526,6 +530,7 @@ export interface McpToolInfo {
 }
 
 export interface McpServerInfo {
+  managed?: boolean;
   name: string;
   url: string;
   description: string;
@@ -553,6 +558,18 @@ export interface McpServerInput {
 }
 
 export interface McpServerList {
+  externalAgents?:
+    | {
+        name: string;
+        url: string;
+        tool: string;
+        description: string;
+        timeoutSeconds: number;
+        maxConcurrent: number;
+        maxLevel: string;
+        resultLevel: string;
+      }[]
+    | null;
   servers: McpServerInfo[];
   /** harness.yaml 的 mcpServers：部署時設定，網頁上只能看。 */
   configured: {
@@ -760,6 +777,9 @@ export interface KnowledgeEvalSummary {
   passRate: number | null;
   /** 有寫應該找到的文件的題目裡，找到的比例。 */
   hitRate: number | null;
+  /** 完成回答且進入引用檢查的題數及通過比例。舊報表沒有這兩欄。 */
+  citationCount?: number;
+  citationRate?: number | null;
   /** 第一個正確結果名次的倒數平均。 */
   mrr: number | null;
   topK: number;
@@ -772,6 +792,8 @@ export interface KnowledgeEvalResult {
   passed: boolean;
   rank: number | null;
   missing_keywords: string[];
+  citation_valid?: boolean | null;
+  supported?: boolean | null;
   hits: string[];
   answer: string | null;
   judge: string | null;
@@ -821,6 +843,8 @@ export interface ClassificationSettings {
   levels: { id: string; name: string }[];
   /** 沒列在 models 的模型最高能處理的等級；null 表示不限制。 */
   defaultClearance: string | null;
+  /** 每次輸入在模型呼叫前套用的最低資料等級。 */
+  inputLevel: string | null;
   /** 每個模型最高能處理的等級。 */
   models: Record<string, string>;
   /** 資料超過模型等級時自動改用的模型。 */
@@ -833,6 +857,7 @@ export interface ClassificationSettings {
   knowledgeBases: Record<string, string>;
   /** 以下只在 GET 回傳：畫面用的選項。 */
   modelNames?: string[];
+  retrievalModels?: string[];
   toolsetNames?: string[];
   bases?: { id: string; name: string }[];
   personalEnabled?: boolean;
@@ -1032,7 +1057,13 @@ export interface AgentInfo {
   /** 顯示的名稱（自建的 agent）；沒有時顯示 name。 */
   label?: string;
   /** 這個人自己建立的 agent 才有。 */
-  custom?: { id: string; starters: string[] };
+  custom?: {
+    id: string;
+    starters: string[];
+    updatedAt?: number;
+    releases?: ReleaseStatus[];
+  };
+  team?: { starters: string[] };
   description: string;
   tools: string[];
   /** 實際使用的模型名稱；都沒設定時為 null。 */
@@ -1281,6 +1312,39 @@ export interface UserAgentInfo extends UserAgentInput {
   updatedAt: number;
 }
 
+export interface ReleaseStatus {
+  version: number;
+  status: "pending" | "published" | "retired" | "rejected";
+}
+
+export interface AgentRelease extends ReleaseStatus {
+  ownerId: string;
+  publication: number;
+  id: string;
+  agentId: string;
+  agent: UserAgentInfo;
+  author: string;
+  reviewer: string | null;
+  revision: number;
+  groupId: string | null;
+  submittedAt: number;
+}
+
+export interface ServiceApp {
+  id: string;
+  name: string;
+  releaseId: string;
+  canCancel: boolean;
+  expiresAt: number;
+  status: "active" | "expired" | "inactive" | "revoked";
+}
+
+export type ReviewAction = "approve" | "reject" | "retire" | "restore";
+export interface ReviewQueue {
+  releases: AgentRelease[];
+  groups: Record<string, string>;
+}
+
 export interface UserAgentList {
   agents: UserAgentInfo[];
   /**
@@ -1426,4 +1490,18 @@ export interface AdminAgentList {
     /** 管理平台掛載的 MCP 伺服器（在「MCP 工具」頁指定 agent）。 */
     mcpServers: string[];
   };
+}
+
+/** GET /api/admin/capacity，僅限管理者。 */
+export interface RunCapacity {
+  maxRuns: number;
+  maxRunsPerUser: number;
+  maxRunsPerApp: number;
+  rejectedPerApp: number;
+  active: number;
+  peak: number;
+  started: number;
+  rejectedPerUser: number;
+  rejectedGlobal: number;
+  slowStreams: number;
 }

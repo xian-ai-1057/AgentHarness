@@ -835,15 +835,18 @@ def load_knowledge_bases(
         cache = root / KNOWLEDGE_CACHE_DIR
         if base_id != DEFAULT_KNOWLEDGE_ID:
             cache = cache / "bases" / base_id
+        level = classification_lib.check_level(
+            policy, spec.get("classification"), f"知識庫 {base_id}"
+        )
         bases[base_id] = knowledge_lib.KnowledgeBase(
             id=base_id,
             name=str(spec["name"]),
             description=str(spec.get("description") or ""),
-            classification=classification_lib.check_level(
-                policy, spec.get("classification"), f"知識庫 {base_id}"
-            ),
+            classification=level,
             knowledge=knowledge_lib.Knowledge(
                 path,
+                policy=policy,
+                level=level,
                 **retrieval_options(spec, f"知識庫 {base_id}"),
                 chunking=spec.get("chunking") or "paragraph",
                 cache_dir=cache,

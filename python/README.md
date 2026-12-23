@@ -381,6 +381,35 @@ agent = harness.Agent(
 )
 ```
 
+## 接入外部 Agent
+
+Python Web 可由部署人員提供核可清單，再由管理者選擇要掛載的 Agent。沿用 MCP Streamable HTTP、群組、資料分級與單次核准。對方只需提供一個接受 `text: string` 並回覆文字的 MCP 工具。已有 Agent 可直接改寫[範例](examples/agent_mcp.py)的 `answer(text)`，保留 MCP SDK 的連線和工具註冊。
+
+### 本機練習
+
+先安裝專案的 MCP 選配套件、設定好兩邊可用的測試模型，並準備一個使用合成資料的獨立 Web 專案。在該專案的 `harness.yaml` 啟用 `dataClassification: true`。從本目錄執行下列指令，測試金鑰只留在本次 shell，預設試算服務綁定 127.0.0.1。
+
+```bash
+(
+  export MCP_CALC_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+  python examples/agent_mcp.py &
+  demo_pid=$!
+  trap 'kill "$demo_pid" 2>/dev/null || true' EXIT
+  HARNESS_EXTERNAL_AGENTS="$PWD/examples/external-agents.yaml" pyharness web -p /path/to/test-project
+)
+```
+
+1. 管理者在「管理平台 → MCP 工具 → 掛載 calculator」測試連線，選擇要使用的專案 Agent 後掛載。預設不加到任何專案 Agent。自建 Agent 可自行選取工具組。**先檢查群組授權**，各群組取聯集，「所有人」無限制時所有成員都能選用。
+2. 在可用的 Agent 開新對話，輸入「請呼叫 ask_calculator，僅傳送 327 + 456，收到工具結果後只回覆數字」。確認核准卡上的傳送對象、等級及完整文字。每次只能允許這一次或拒絕。可從稽核紀錄核對核准決定與傳送前的登記。
+3. 範例將外部結果標成 internal，外部服務只接受最高 public。首次成功後同一對話再次傳送應被拒絕。測試撤權可另開新對話，在等待核准期間停用該服務，核准後應無法傳送。
+
+### 部署與限制
+
+- [核可清單](examples/external-agents.yaml) 由部署端管理並以唯讀方式掛載在使用者工作區外。`HARNESS_EXTERNAL_AGENTS` 是 YAML 檔案路徑，變更後需重啟。未設定時沿用一般 Web MCP 管理。設定為含 `{}` 的檔案可禁止所有網頁掛載。啟用時既有一般掛載無法連線，需移除再依清單加入。移除環境變數後，已存的受管項目不會自動改成一般掛載。部署端在 `harness.yaml` 設定的靜態 MCP、程式碼及其他網路工具須另行控管。
+- 每項固定一個名稱、完整 HTTPS URL（本機可用 HTTP）、工具、說明、`maxLevel`、`resultLevel`。金鑰由 `tokenEnv` 指定的 `MCP_*_TOKEN` 環境變數注入，Web 不接受自訂標頭，不轉送個人登入身分。不得在 URL 放入憑證。請使用專用服務帳號並另設網路出口限制。範例只在工具呼叫驗證金鑰，正式服務須在入口驗證所有 MCP 請求。
+- 模型只可提出 1 至 4000 字的 text。系統不自動附上歷史或檔案，但模型仍可能在文字內引用它們。分級依已標記資料來源累積，**未分級文字需由人確認**。應用 API 無互動核准人，不能透過此功能自動轉送。核准與派送稽核不記錄文字，對話歷史仍包含工具參數及回覆。
+- 每條連線預設最多 5 個並行呼叫，滿載時拒絕、不排隊。可設 `maxConcurrent` 及 `timeoutSeconds`。停止或逾時會取消本機等待，遠端是否中止由對方實作決定。已執行的副作用可能無法撤回。傳送前登記不代表對方成功，請勿根據此紀錄自動重送。範例適用於無副作用的試算。
+
 ## 連接 MCP 伺服器
 
 除了直接 import 的工具，agent 也可以使用現成的
@@ -1726,7 +1755,7 @@ Python 版另外會處理：
   密碼不變，使用者名稱填 `admin`。
 - 管理者在「管理平台 → 成員」（帳號選單 → 管理平台，網址 `/admin/members`）新增或刪除成員、改角色、調整所屬群組、停用或重設密碼；伺服器產生
   的密碼只顯示一次。刪除成員會連同他的對話、記憶、「我的檔案」、個人
-  知識庫與自建 Agent 一起清掉（無法復原，稽核紀錄保留），只想保留資料時
+  知識庫與自建 Agent 草稿一起清掉（無法復原，[團隊送審版本](../docs/guide/web.md#團隊-agent)與稽核紀錄保留），只想保留資料時
   請用停用。成員登入後可以自己改密碼（至少 10 個字元）。也可以
   用命令列：
 
@@ -2032,3 +2061,48 @@ sudo systemctl enable --now harness
   沙盒裡執行（目前是單機模式，見[帳號與成員](#帳號與成員)）
 - 網頁版的「工作中」只列出這次啟動後跑過的對話；更早的對話仍然可以
   在列表裡打開、接著問
+
+## 應用 API
+
+將已發布的團隊 Agent 接到應用後端。每個應用使用獨立金鑰，獨立計算同時執行的任務數。介面提供單次文字任務、查詢與選配的取消功能。請參考 [OpenAPI 3.1 契約](examples/service-api.yaml)及[可執行的 Python 範例](examples/service_client.py)。
+
+1. 在帳號模式用一位成員送審 Agent，由另一位管理者發布給指定群組。建議為應用建立權限範圍明確的群組。
+2. 管理者在「管理平台 → Agent → 應用金鑰」選擇已發布版本，確認作者、群組與權限。有效期可設 1 到 90 天，預設 30 天。預設只允許執行與查詢，按需勾選取消權限。伺服器只儲存金鑰摘要，請將首次顯示的金鑰存入應用後端的秘密管理服務。
+3. 設定 `AGENT_SERVICE_URL` 為站台根網址，透過秘密管理服務注入 `AGENT_SERVICE_TOKEN`。範例使用專案既有的 aiohttp。部署在其他主機時請使用 HTTPS。範例命令列只放合成測試資料。
+
+```bash
+export AGENT_SERVICE_URL="http://127.0.0.1:4321"
+python examples/service_client.py demo-001 "請計算 327 + 456，只回答數字。"
+```
+
+### 呼叫與重試
+
+- 所有請求使用 `Authorization: Bearer <token>`，請勿混用網頁登入 Cookie。每組金鑰代表一個應用身分，應用後端須自行核對所屬使用者與任務的關係。不同使用者不可直接共用一把金鑰從瀏覽器呼叫。
+- `POST /api/v1/runs` 只接受 JSON `{"text":"問題"}`。每個業務請求產生唯一 `Idempotency-Key`。受理回 202、任務 `id` 與 `Location`。同一應用重送相同識別碼和內容回 200 與原任務，變更文字回 409。不同金鑰各自去重。應用換發金鑰後不能用新金鑰讀取舊結果或跨金鑰去重。
+- `GET /api/v1/runs/{id}` 查狀態。只有 `done` 提供最終 `output`。遇到 `blocked`、`incomplete`、`error`、`stopped` 或 `interrupted` 應檢查工作執行情況。服務重啟不會自動重跑中斷的工具，可能已發生的外部操作需另行對帳。
+- `DELETE /api/v1/runs/{id}` 需取消權限，回 202 後請查詢終態。已結束時直接回 200。跨應用查詢或取消回 404，沒有取消權限回 403，無效、過期或已撤銷金鑰回 401。
+- 429 表示個別應用已滿，503 代表全站容量不足、停止中或無法登記任務。依 `Retry-After` 等待後使用同一識別碼重試。範例設定 120 秒用戶端期限，逾時不會自動取消後端任務。
+
+### 授權與維運
+
+金鑰綁定一次發布。下架、換版、刪除發布群組或復原舊版後，原金鑰失效。撤銷會要求停止執行中的任務。每次執行只套用發布群組本身的資源授權，未額外聯集「所有人」。既有模型分級、工具規則和容量檢查仍適用。應用無法改選 Agent、工作資料夾、模型或個人技能，沒有跨任務長期記憶。相同應用的工具使用同一個獨立工作資料夾。需要人工確認的呼叫會被拒絕，拒絕後模型仍可能回覆說明。
+
+金鑰簽發、撤銷、受理與取消請求可在「稽核紀錄 → 應用串接」查詢。金鑰摘要與去重紀錄存放在 `.harness/harness.db`，對話另存於 `.harness/users/` 下的應用目錄。上線前請規劃保留期限、備份及復原一致性。目前採單一 Web 程序，去重紀錄沒有自動清除。請勿將多程序共用同一資料夾視為分散式任務佇列。
+
+## 多人對話容量與壓測
+
+Python Web 以一個 Workspace 為單位控制執行中回合。預設最多 100 個，帳號模式每人 5 個，本機模式每人上限和總量一致。部署時可用環境變數 `HARNESS_MAX_RUNS` 與 `HARNESS_MAX_RUNS_PER_USER` 調整，應用金鑰上限由 `HARNESS_MAX_RUNS_PER_APP` 控制，預設沿用每人上限。三者須為正整數，改完需重啟。請按實際模型容量調低或提高。多個程序各自計算，這項限制不涵蓋 CLI、獨立評測、模型內部排程或每回合的子呼叫數。
+
+新對話、後續訊息、重試與手動壓縮都占用名額，等候工具核准也會占用。同一對話執行中再送訊息回 409。個人超額回 429，整體已滿回 503，兩者同時發生時優先回 503。超額請求沒有排入背景，也不會建立空對話。收到明確的容量拒絕時，參考 `Retry-After` 秒數，加上隨機延遲後有限次重試。連線逾時時先確認對話狀態，避免重複執行工具。
+
+管理者可透過現有登入狀態讀取 `GET /api/admin/capacity`。回傳上限、目前占用、尖峰、累計啟動數、各類拒絕次數及慢速 SSE 斷線次數。統計於程序重啟後歸零。單一 SSE 連線若積壓超過 256 個事件，伺服器結束該串流，前端重新連線時會重新讀取對話。這不會停止對話。
+
+在 python/ 目錄安裝開發環境後執行下列指令。測試使用暫存專案、100 個合成成員、各自的登入 Cookie 和 SSE 連線，預先建立 HTTP 連線再同時送出請求。模型替身等所有受理的回合都進入推論階段才一起放行，逐字回傳識別字串。測試檢查回覆與擁有者，並在受理數不符時失敗。
+
+```bash
+HARNESS_MAX_RUNS=100 HARNESS_MAX_RUNS_PER_USER=5 python benchmarks/chat.py --requests 100 --expect-accepted 100
+HARNESS_MAX_RUNS=100 HARNESS_MAX_RUNS_PER_USER=5 python benchmarks/chat.py --requests 500 --expect-accepted 100
+HARNESS_MAX_RUNS=500 HARNESS_MAX_RUNS_PER_USER=5 python benchmarks/chat.py --requests 500 --expect-accepted 500
+```
+
+`admissionP95Ms` 是從整批開始到收到 HTTP 回應的 P95，包含被拒絕的請求。`afterReleaseFirstP95Ms` 與 `afterReleaseEndP95Ms` 分別從放行到收到第一段文字與結束事件計算。這是同機、同一 event loop 的應用層測量，排除登入、TCP 握手、真實模型推論和外部工具，不能當作端到端服務水準。500 連線測試需要足夠的開啟檔案額度。

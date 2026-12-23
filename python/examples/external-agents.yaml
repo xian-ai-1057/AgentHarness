@@ -1,0 +1,9 @@
+calculator:
+  url: http://127.0.0.1:8791/mcp
+  tool: calculate
+  description: 將單一加法算式交給外部試算助手。
+  maxLevel: public
+  resultLevel: internal
+  maxConcurrent: 5
+  timeoutSeconds: 60
+  tokenEnv: MCP_CALC_TOKEN

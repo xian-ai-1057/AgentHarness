@@ -24,7 +24,7 @@ services:
     build:
       context: .
       args: *proxy-args
-    image: agent-harness
+    image: ${HARNESS_IMAGE:-agent-harness}
     restart: unless-stopped
     ports:
       - "${HARNESS_PORT:-4321}:4321"
@@ -46,7 +46,7 @@ services:
       # 本身碰不到 Docker。
       HARNESS_SANDBOX_RUNNER: http://sandbox-runner:4322
       HARNESS_SANDBOX_TOKEN_FILE: /run/harness-runner/token
-      HARNESS_SANDBOX_VOLUME: harness-data
+      HARNESS_SANDBOX_VOLUME: ${HARNESS_DATA_VOLUME:-harness-data}
       HARNESS_SANDBOX_NOTES: >-
         已安裝 pandas、numpy、openpyxl、pdfplumber、pypdf、reportlab、
         python-docx、python-pptx、markitdown、matplotlib（圖表可以直接使用
@@ -78,12 +78,12 @@ services:
   # 也沒有開放埠號給主機。不需要沙盒（分析上傳的檔案）時，把這個服務和
   # 上面的 HARNESS_SANDBOX_RUNNER 一起刪掉。
   sandbox-runner:
-    image: agent-harness
+    image: ${HARNESS_IMAGE:-agent-harness}
     restart: unless-stopped
     command: ["pyharness", "sandbox-runner"]
     environment:
-      HARNESS_SANDBOX_IMAGE: harness-sandbox
-      HARNESS_SANDBOX_VOLUME: harness-data
+      HARNESS_SANDBOX_IMAGE: ${HARNESS_SANDBOX_IMAGE:-harness-sandbox}
+      HARNESS_SANDBOX_VOLUME: ${HARNESS_DATA_VOLUME:-harness-data}
       HARNESS_SANDBOX_TOKEN_FILE: /run/harness-runner/token
       # 主機裝了 gVisor 時，改成 runsc 讓沙盒多一層核心隔離（見文件
       # 「快速部署」的「沙盒」）。
@@ -102,7 +102,7 @@ services:
       context: .
       dockerfile: docker/sandbox.Dockerfile
       args: *proxy-args
-    image: harness-sandbox
+    image: ${HARNESS_SANDBOX_IMAGE:-harness-sandbox}
     command: ["true"]
     restart: "no"
     network_mode: none
@@ -114,6 +114,6 @@ networks:
 
 volumes:
   harness-data:
-    # 固定名稱：沙盒要用這個名稱掛載工作資料夾。
-    name: harness-data
+    # 平台和沙盒必須使用同一個 volume，還原時可指定新名稱。
+    name: ${HARNESS_DATA_VOLUME:-harness-data}
   sandbox-token:

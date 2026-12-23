@@ -18,6 +18,13 @@
     GET    /api/files/list?folder=&dir=  列出工作資料夾裡的一個資料夾
     POST   /api/uploads?folder=          上傳到工作資料夾的 uploads/
 
+    POST   /api/v1/runs                  應用執行已發布的團隊版本
+    GET    /api/v1/runs/{id}             應用查詢自己的任務
+    DELETE /api/v1/runs/{id}             應用取消自己的任務
+    GET    /api/admin/apps               應用清單（管理者）
+    POST   /api/admin/apps               簽發應用金鑰（管理者）
+    DELETE /api/admin/apps/{id}          撤銷應用金鑰（管理者）
+
     POST   /api/auth/login               登入，{"username", "password"}
     POST   /api/auth/logout              登出
     GET    /api/auth/me                  目前登入的人
@@ -142,6 +149,7 @@ import os
 import pathlib
 import re
 import secrets
+import sqlite3
 import urllib.parse
 from collections.abc import Callable
 from collections.abc import Iterable
@@ -164,6 +172,8 @@ from harness.web import knowledge_admin
 from harness.web import knowledge_eval as knowledge_eval_web
 from harness.web import mcp_admin
 from harness.web import office as office_lib
+from harness.web import releases
+from harness.web import services
 from harness.web import skill_admin
 from harness.web import uploads as uploads_lib
 from harness.web import user_agents as user_agents_lib
@@ -372,8 +382,15 @@ def create_app(
     owner = None
     if mode == "accounts":
         owner = ensure_admin(store, password).id
+    log = audit_lib.AuditLog.for_project(project.root)
     workspace = workspace_lib.Workspace(
         project,
+        services_store=services.ServiceStore(log)
+        if mode == "accounts"
+        else None,
+        release_store=releases.ReleaseStore(log)
+        if mode == "accounts"
+        else None,
         model_fn=model_fn,
         max_upload_bytes=max_upload_bytes,
         auth_mode=mode,
@@ -414,7 +431,7 @@ def create_app(
     app[_LOGINS] = asyncio.Semaphore(LOGIN_CONCURRENCY)
     app[_PROXIES] = proxies
     app[_LOCAL_KEY] = local_key if mode == "local" else None
-    app[_AUDIT] = audit_lib.AuditLog.for_project(project.root)
+    app[_AUDIT] = log
     if project.ontology is not None:
         project.ontology.on_action = _ontology_auditor(app[_AUDIT])
     workspace.on_eval_finished = _eval_auditor(app[_AUDIT])
@@ -430,6 +447,7 @@ def create_app(
     _group_routes(routes)
     _mcp_routes(routes)
     _user_agent_routes(routes)
+    _service_routes(routes)
     _skill_routes(routes)
     _agent_admin_routes(routes)
     _knowledge_routes(routes)
@@ -795,6 +813,11 @@ def _account_routes(routes: web.RouteTableDef, mode: str) -> None:
         response = _json({"ok": True})
         _set_cookie(request, response, store.create_login(user.id))
         return response
+
+    @routes.get("/api/admin/capacity")
+    async def run_capacity(request: web.Request) -> web.Response:
+        _require_admin(request)
+        return _json(_ws(request).capacity.snapshot())
 
     @routes.get("/api/admin/users")
     async def list_users(request: web.Request) -> web.Response:
@@ -1269,6 +1292,126 @@ async def _read_zip(request: web.Request, limit: int) -> tuple[str, bytes]:
     raise workspace_lib.WebError(400, "沒有收到檔案")
 
 
+def _service_store(request: web.Request) -> services.ServiceStore:
+    store = _ws(request).services
+    if store is None:
+        raise workspace_lib.WebError(404, "應用串接需要帳號模式。")
+    return store
+
+
+def _service_user(request: web.Request) -> services.ServiceUser:
+    user = _user(request)
+    if not isinstance(user, services.ServiceUser):
+        raise workspace_lib.WebError(401, "需要應用金鑰。")
+    return user
+
+
+def _service_routes(routes: web.RouteTableDef) -> None:
+    @routes.get("/api/admin/apps")
+    async def list_apps(request: web.Request) -> web.Response:
+        _require_admin(request)
+        return _json({"apps": _service_store(request).list_apps()})
+
+    @routes.post("/api/admin/apps")
+    async def issue(request: web.Request) -> web.Response:
+        body = await _body(request)
+        _require_admin(request)
+        store = _service_store(request)
+        actor = request.app[_ACCOUNTS].get_user(_user(request).id)
+        if not actor or actor.disabled or not actor.is_admin:
+            raise workspace_lib.WebError(403, "管理者權限已失效。")
+        with _account_errors():
+            result = store.issue(actor, body, client_address(request))
+        return _json(result, status=201)
+
+    @routes.delete("/api/admin/apps/{app_id:svc_[0-9a-f]{32}}")
+    async def revoke(request: web.Request) -> web.Response:
+        _require_admin(request)
+        app_id = request.match_info["app_id"]
+        with _account_errors():
+            _service_store(request).revoke(
+                _user(request), app_id, client_address(request)
+            )
+        _ws(request).stop_runs_of(app_id, "應用金鑰已撤銷。")
+        return _json({"ok": True})
+
+    @routes.post("/api/v1/runs", name="service-start")
+    async def start(request: web.Request) -> web.Response:
+        user = _service_user(request)
+        store = _service_store(request)
+        keys = request.headers.getall("Idempotency-Key", [])
+        if len(keys) != 1 or not re.fullmatch(
+            r"[A-Za-z0-9_.:-]{1,128}", keys[0]
+        ):
+            raise workspace_lib.WebError(400, "請提供唯一的 Idempotency-Key。")
+        key = keys[0]
+        body = await _body(request)
+        text = body.get("text")
+        if (
+            set(body) != {"text"}
+            or not isinstance(text, str)
+            or not text.strip()
+        ):
+            raise workspace_lib.WebError(400, "僅接受非空白的 text。")
+        try:
+            text.encode()
+        except UnicodeEncodeError as exc:
+            raise workspace_lib.WebError(
+                400, "text 必須是有效的 Unicode。"
+            ) from exc
+        ws = _ws(request)
+        await ws.refresh_model_access(user)
+        # 讀取內容及模型清單期間可能撤權。從這裡到寫入去重紀錄不可 await，
+        # 確保同程序內第二個請求和背景任務都只能在交易結束後執行。
+        if not store.active(user.id):
+            raise workspace_lib.WebError(401, "應用授權已失效。")
+        with _account_errors():
+            sid = store.previous(user, key, text)
+            if sid is None:
+                sid = ws.start_run(user, text, agent=user.agent)["id"]
+                try:
+                    store.record_run(
+                        user, key, text, sid, client_address(request)
+                    )
+                except sqlite3.Error as exc:
+                    ws.stop(user, sid)
+                    raise workspace_lib.WebError(
+                        503, "無法登記任務，請稍後重試。"
+                    ) from exc
+                except BaseException:
+                    ws.stop(user, sid)
+                    raise
+                reply = _json({"id": sid, "status": "running"}, status=202)
+            else:
+                reply = _json(ws.service_result(user, sid))
+            reply.headers["Location"] = "/api/v1/runs/" + sid
+            return reply
+
+    one = "/api/v1/runs/{run_id:[0-9a-f]{32}}"
+
+    @routes.get(one, name="service-get")
+    async def result(request: web.Request) -> web.Response:
+        return _json(
+            _ws(request).service_result(
+                _service_user(request), request.match_info["run_id"]
+            )
+        )
+
+    @routes.delete(one, name="service-cancel")
+    async def cancel(request: web.Request) -> web.Response:
+        user = _service_user(request)
+        if not user.can_cancel:
+            raise workspace_lib.WebError(403, "此應用沒有取消權限。")
+        sid = request.match_info["run_id"]
+        ws = _ws(request)
+        result = ws.service_result(user, sid)
+        if result["status"] != "running":
+            return _json(result)
+        _audit(request, "service.cancel", target=sid)
+        ws.stop(user, sid)
+        return _json({"id": sid, "status": "cancelling"}, status=202)
+
+
 def _user_agent_routes(routes: web.RouteTableDef) -> None:
     """自建 agent：每個人只能看、改、刪自己建立的。"""
     one = "/api/agents/{agent_id:[0-9a-f]{12}}"
@@ -1290,6 +1433,34 @@ def _user_agent_routes(routes: web.RouteTableDef) -> None:
             request, "agent.create", target=agent["name"], detail=detail(agent)
         )
         return _json(agent, status=201)
+
+    @routes.post(one + "/submit")
+    async def submit_agent(request: web.Request) -> web.Response:
+        body = await _body(request)
+        _ws(request).submit_agent(
+            _user(request),
+            request.match_info["agent_id"],
+            body.get("updatedAt"),
+            client_address(request),
+        )
+        return _json({"ok": True}, status=201)
+
+    @routes.get("/api/admin/releases")
+    async def review_queue(request: web.Request) -> web.Response:
+        _require_admin(request)
+        return _json(_ws(request).review_queue(_user(request)))
+
+    @routes.post("/api/admin/releases/{rid:[0-9a-f]{32}}")
+    async def review_agent(request: web.Request) -> web.Response:
+        _require_admin(request)
+        body = await _body(request)
+        _ws(request).review_agent(
+            _user(request),
+            request.match_info["rid"],
+            body,
+            client_address(request),
+        )
+        return _json({"ok": True})
 
     @routes.patch(one)
     async def update_agent(request: web.Request) -> web.Response:
@@ -2510,6 +2681,23 @@ def _auth_middleware(mode: str, store: accounts_lib.AccountStore):
 
     @web.middleware
     async def auth(request: web.Request, handler):
+        if request.path.startswith(
+            "/api/v1/"
+        ) and request.match_info.route.name in (
+            "service-start",
+            "service-get",
+            "service-cancel",
+        ):
+            tokens = request.headers.getall("Authorization", [])
+            app_user = (
+                _service_store(request).authenticate(tokens[0])
+                if len(tokens) == 1 and COOKIE not in request.cookies
+                else None
+            )
+            if app_user is None:
+                raise workspace_lib.WebError(401, "需要有效的應用金鑰。")
+            request[_USER] = app_user
+            return await handler(request)
         if mode == "local":
             request[_USER] = accounts_lib.LOCAL_USER
             return await handler(request)
@@ -2531,7 +2719,14 @@ async def _error_middleware(request: web.Request, handler):
     try:
         return await handler(request)
     except workspace_lib.WebError as error:
-        return _json({"error": str(error)}, status=error.status)
+        response = _json({"error": str(error)}, status=error.status)
+        if error.status == 401 and request.path.startswith("/api/v1/"):
+            response.headers["WWW-Authenticate"] = "Bearer"
+        if error.status in (429, 503) and request.path.startswith(
+            ("/api/sessions", "/api/v1/runs")
+        ):
+            response.headers["Retry-After"] = "1"
+        return response
     except web.HTTPRequestEntityTooLarge:
         return _json({"error": "請求內容太大"}, status=413)
 
@@ -2546,26 +2741,45 @@ async def _stream_events(request: web.Request) -> web.StreamResponse:
         }
     )
     await response.prepare(request)
-    queue: asyncio.Queue = asyncio.Queue()
+    queue: asyncio.Queue = asyncio.Queue(maxsize=256)
     user = _user(request)
-    unsubscribe = _ws(request).subscribe(user, queue.put_nowait)
+    workspace = _ws(request)
+
+    def deliver(event):
+        if queue.full():
+            # 慢連線斷開後，前端透過 hello 重新讀取摘要和訊息。
+            unsubscribe()
+            workspace.capacity.slow_streams += 1
+            while not queue.empty():
+                queue.get_nowait()
+            queue.put_nowait(None)
+            return
+        queue.put_nowait(event)
+
+    unsubscribe = workspace.subscribe(user, deliver)
     request.app[_STREAMS].add(response)
     try:
         queue.put_nowait({"type": "hello"})
+        loop = asyncio.get_running_loop()
+        check_at = loop.time() + _HEARTBEAT
         while True:
-            try:
-                event = await asyncio.wait_for(queue.get(), _HEARTBEAT)
-            except TimeoutError:
-                # 登出、改密碼或帳號被停用後就不再推送。
+            if loop.time() >= check_at:
                 if not _still_logged_in(request, user):
                     break
-                await response.write(b": ping\n\n")
+                check_at = loop.time() + _HEARTBEAT
+            try:
+                async with asyncio.timeout_at(check_at):
+                    event = await queue.get()
+            except TimeoutError:
+                async with asyncio.timeout(_HEARTBEAT):
+                    await response.write(b": ping\n\n")
                 continue
             if event is None:
                 break
             text = json.dumps(event, ensure_ascii=False, default=str)
-            await response.write(f"data: {text}\n\n".encode())
-    except (ConnectionResetError, asyncio.CancelledError):
+            async with asyncio.timeout(_HEARTBEAT):
+                await response.write(f"data: {text}\n\n".encode())
+    except (TimeoutError, ConnectionResetError, asyncio.CancelledError):
         pass
     finally:
         unsubscribe()

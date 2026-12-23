@@ -40,6 +40,7 @@ from harness import mcp_servers
 from harness import project as project_lib
 from harness import sandbox as sandbox_lib
 from harness import tools as tools_lib
+from harness.web import external_agents
 
 STORE_FILE = project_lib.DATA_DIR / "mcp-servers.json"
 SECRETS_FILE = "mcp-headers.json"
@@ -92,6 +93,7 @@ class Server:
     description: str = ""
     headers: tuple[str, ...] = ()
     agents: tuple[str, ...] | None = None
+    managed: bool = False
     enabled: bool = True
     created_at: float = 0.0
     updated_at: float = 0.0
@@ -104,6 +106,7 @@ class Server:
             "description": self.description,
             "headers": list(self.headers),
             "agents": None if self.agents is None else list(self.agents),
+            "managed": self.managed,
             "enabled": self.enabled,
             "createdAt": self.created_at,
             "updatedAt": self.updated_at,
@@ -140,6 +143,7 @@ class McpAdmin:
         self.project = project
         self._on_change = on_change or (lambda: None)
         self._timeout = connect_timeout
+        self.endpoints = external_agents.load(project.classification)
         self._path = project.root / STORE_FILE
         self._lock = threading.Lock()
         self._servers = {item.name: item for item in self._load()}
@@ -173,6 +177,12 @@ class McpAdmin:
                 for name, agent in project.agents.items()
             ],
             "gateway": _gateway_origin(),
+            "externalAgents": None
+            if self.endpoints is None
+            else [
+                {"name": key, **value.model_dump(exclude={"tokenEnv"})}
+                for key, value in self.endpoints.items()
+            ],
         }
 
     def info(self, name: str) -> dict[str, Any]:
@@ -202,6 +212,18 @@ class McpAdmin:
 
     # ---- 修改 ----------------------------------------------------------
 
+    def _endpoint(
+        self, name: str, url: str, headers: dict[str, str], managed: bool
+    ) -> external_agents.Endpoint | None:
+        if not managed and self.endpoints is None:
+            return None
+        endpoint = (self.endpoints or {}).get(name)
+        if not managed or endpoint is None or endpoint.url != url or headers:
+            raise McpAdminError(
+                "請選用部署端核可的外部 Agent，網址與認證不可自行變更。"
+            )
+        return endpoint
+
     async def create(self, body: Any) -> dict[str, Any]:
         """新增一台伺服器並開始連線。
 
@@ -220,6 +242,8 @@ class McpAdmin:
         self._check_free(name)
         headers = _checked_headers(body.get("headers"), {})
         url = _checked_url(body.get("url"))
+        managed = self.endpoints is not None
+        self._endpoint(name, url, headers, managed)
         check_references(url, headers)
         now = time.time()
         server = Server(
@@ -227,7 +251,10 @@ class McpAdmin:
             url=url,
             description=_checked_description(body.get("description")),
             headers=tuple(headers),
-            agents=self._checked_agents(body.get("agents")),
+            managed=managed,
+            agents=self._checked_agents(
+                body.get("agents", [] if managed else None)
+            ),
             enabled=_checked_bool(body.get("enabled", True), "enabled"),
             created_at=now,
             updated_at=now,
@@ -258,13 +285,19 @@ class McpAdmin:
         if "enabled" in body:
             changes["enabled"] = _checked_bool(body["enabled"], "enabled")
         secrets = None
+        moving = changes.get("url", server.url) != server.url
+        if moving and server.headers and "headers" not in body:
+            raise McpAdminError("變更網址時請重新填寫或移除標頭。")
         if "headers" in body:
-            secrets = _checked_headers(body["headers"], self._secrets(name))
+            secrets = _checked_headers(
+                body["headers"], {} if moving else self._secrets(name)
+            )
             changes["headers"] = tuple(secrets)
-        check_references(
-            changes.get("url", server.url),
-            self._secrets(name) if secrets is None else secrets,
-        )
+        url = changes.get("url", server.url)
+        headers = self._secrets(name) if secrets is None else secrets
+        if changes != {"enabled": False}:
+            self._endpoint(name, url, headers, server.managed)
+        check_references(url, headers)
         self._servers[name] = dataclasses.replace(
             server, **changes, updated_at=time.time()
         )
@@ -301,12 +334,18 @@ class McpAdmin:
             if isinstance(existing, str) and existing in self._servers
             else {}
         )
-        headers = _checked_headers(body.get("headers"), stored)
         url = _checked_url(body.get("url"))
+        if stored and self._servers[existing].url != url:
+            stored = {}
+        headers = _checked_headers(body.get("headers"), stored)
         check_references(url, headers)
         name = str(body.get("name") or "test")
+        managed = self.endpoints is not None
+        self._endpoint(name, url, headers, managed)
         try:
-            connection = await asyncio.to_thread(self._open, name, url, headers)
+            connection = await asyncio.to_thread(
+                self._open, name, url, headers, managed
+            )
         except Exception as error:  # noqa: BLE001 - 錯誤原樣顯示給管理者
             return {"ok": False, "message": _short(error)}
         try:
@@ -362,14 +401,23 @@ class McpAdmin:
         self._on_change()
         try:
             connection = await asyncio.to_thread(
-                self._open, name, server.url, self._secrets(name)
+                self._open,
+                name,
+                server.url,
+                self._secrets(name),
+                server.managed,
             )
         except Exception as error:  # noqa: BLE001 - 顯示在管理平台
             if live.generation == generation:
                 live.status, live.error = "error", _short(error)
                 self._on_change()
             return
-        if live.generation != generation or self._closed:
+        if (
+            live.generation != generation
+            or self._closed
+            or self._servers.get(name) is not server
+            or self._live.get(name) is not live
+        ):
             await asyncio.to_thread(connection.close)
             return
         problem = self._conflict(name, connection.tools)
@@ -385,9 +433,16 @@ class McpAdmin:
         self._on_change()
 
     def _open(
-        self, name: str, url: str, headers: dict[str, str]
+        self,
+        name: str,
+        url: str,
+        headers: dict[str, str],
+        managed: bool = False,
     ) -> mcp_servers.McpConnection:
         """建立連線（會等，要在背景執行緒呼叫）。"""
+        endpoint = self._endpoint(name, url, headers, managed)
+        if endpoint is not None:
+            return endpoint.connect(name, self._timeout)
         # 啟動時再檢查一次：HARNESS_BASE_URL 可能已經換成別台。
         check_references(url, headers)
         return mcp_servers.from_config(
@@ -508,6 +563,7 @@ class McpAdmin:
                         agents=None
                         if agents is None
                         else tuple(str(a) for a in agents),
+                        managed=bool(item.get("managed", False)),
                         enabled=bool(item.get("enabled", True)),
                         created_at=float(item.get("createdAt") or 0),
                         updated_at=float(item.get("updatedAt") or 0),

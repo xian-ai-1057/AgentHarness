@@ -27,7 +27,7 @@ import {
 } from "../agents.ts";
 import { api } from "../api.ts";
 import { navigate } from "../router.ts";
-import { useStore } from "../store.ts";
+import { refreshProject, useStore } from "../store.ts";
 import { automaticSkills } from "./chat/options.ts";
 import {
   AddIcon,
@@ -115,7 +115,9 @@ export function AgentsView() {
   }
 
   const mine = project.agents.filter((item) => item.custom);
-  const provided = project.agents.filter((item) => !isUserAgent(item.name));
+  const provided = project.agents.filter(
+    (item) => !isUserAgent(item.name) || item.team,
+  );
 
   return (
     <Page title="Agent">
@@ -124,7 +126,7 @@ export function AgentsView() {
           <h2>Agent</h2>
           <p>
             把常用的指示、工具與知識庫存成自己的 Agent，開新對話時直接選用。
-            只有你自己看得到。
+            草稿只有你看得到。
           </p>
         </div>
         <Link to="/agents/new" className="btn btn-accent">
@@ -170,7 +172,7 @@ export function AgentsView() {
           style={{ animationDelay: "0.06s" }}
         >
           <h3 id="h-provided" className="agents-heading">
-            管理者提供的
+            {project.features.teamAgents ? "公司與團隊" : "管理者提供的"}
             <span className="hint">{provided.length}</span>
           </h3>
           <ul className="agent-grid" aria-label="管理者提供的 Agent">
@@ -192,6 +194,16 @@ function AgentCard({
   project: ProjectInfo;
 }) {
   const label = agentLabel(agent);
+  const [confirm, setConfirm] = useState(false);
+  const draft = agent.custom;
+  const latest = draft?.releases?.[0];
+  const active = draft?.releases?.find((item) => item.status === "published");
+  const states = {
+    pending: "待審",
+    published: "已發布",
+    rejected: "已退回",
+    retired: "已下架",
+  };
   const bases = (agent.knowledge ?? [])
     .map((id) => project.knowledgeBases?.find((base) => base.id === id)?.name)
     .filter(Boolean);
@@ -210,6 +222,7 @@ function AgentCard({
         </span>
         <div className="agent-card-title">
           <span className="agent-card-name">{label}</span>
+          {agent.team && <span className="badge badge-accent">團隊</span>}
           {!agent.custom && agent.name === project.defaultAgent && (
             <span className="badge badge-muted">預設</span>
           )}
@@ -217,6 +230,12 @@ function AgentCard({
       </div>
       <p className="agent-card-desc">{agent.description || "沒有說明"}</p>
       <p className="agent-card-facts">{facts.join(" · ")}</p>
+      {latest && (
+        <div className="member-meta">
+          v{latest.version} {states[latest.status]}
+          {active && active !== latest && ` · 目前發布 v${active.version}`}
+        </div>
+      )}
       <div className="agent-card-actions">
         <Link to={chatWith(agent.name)} className="btn btn-outline btn-sm">
           <PenIcon size={14} />
@@ -232,7 +251,34 @@ function AgentCard({
             編輯設定
           </Link>
         )}
+        {draft?.updatedAt !== undefined && (
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            disabled={latest?.status === "pending"}
+            onClick={() => setConfirm(true)}
+          >
+            送審
+          </button>
+        )}
       </div>
+      {confirm &&
+        draft?.updatedAt !== undefined &&
+        createPortal(
+          <ConfirmDialog
+            title={`送審「${label}」？`}
+            confirmLabel="確認送審"
+            onClose={() => setConfirm(false)}
+            onConfirm={async () => {
+              await api.submitAgent(draft.id, draft.updatedAt as number);
+              showToast("已送審，草稿仍可繼續編輯");
+              await refreshProject();
+            }}
+          >
+            管理者會看到目前儲存的完整設定與指示，核准後指定群組就能使用。請先移除個人知識庫、個人技能和機密資訊。後續修改或刪除草稿不會變更送審版本。
+          </ConfirmDialog>,
+          document.body,
+        )}
     </li>
   );
 }
@@ -503,7 +549,7 @@ export function AgentEditor({ id }: { id: string }) {
               {creating ? "建立 Agent" : saved?.name}
             </h2>
             <p className="lead">
-              只有你自己看得到。工具、知識庫與模型只列出管理者開放給你的。
+              草稿只有你看得到。工具、知識庫與模型只列出管理者開放給你的。
             </p>
           </div>
 
@@ -715,7 +761,7 @@ export function AgentEditor({ id }: { id: string }) {
             }}
             onClose={() => setDeleting(false)}
           >
-            用它開始的對話還留著，可以看，但不能再接著聊。
+            原有個人對話會保留供查閱。已送審與發布的版本會獨立保留。
           </ConfirmDialog>,
           document.body,
         )}

@@ -307,7 +307,9 @@ class TestEvaluation:
         model = conftest.FakeModel(
             [
                 conftest.text_response("滿一年七天 [1]。"),
-                conftest.text_response('{"pass": false, "reason": "天數不同"}'),
+                conftest.text_response(
+                    '{"pass": false, "supported": true, "reason": "天數不同"}'
+                ),
             ]
         )
         question = knowledge_eval.Question(
@@ -459,3 +461,130 @@ class TestToday:
 
         assert isinstance(taipei, datetime.date)
         assert isinstance(fallback, datetime.date)
+
+
+@pytest.mark.parametrize("kind", ["embeddingModel", "reranker"])
+async def test_classified_retrieval_blocks_before_call(
+    tmp_path, monkeypatch, kind
+):
+    calls = []
+
+    async def remote(*args):
+        calls.append(args)
+        raise AssertionError("不應送出")
+
+    monkeypatch.setattr(llm, "embed", remote)
+    monkeypatch.setattr(llm, "rerank", remote)
+    folder = tmp_path / "knowledge"
+    write(folder / "test.md", "甲方案申請期限：七天")
+    config = {
+        "dataClassification": {"defaultClearance": "internal"},
+        "knowledge": {"classification": "confidential", kind: "external"},
+    }
+    bases = list(project_lib.load_knowledge_bases(tmp_path, config).values())
+    q = knowledge_eval.Question("q", "甲方案申請期限", ["test.md"])
+    with pytest.raises(classification.ClassificationError, match="external"):
+        await knowledge_eval.run(bases, [q])
+    assert not calls
+
+
+async def test_retrieval_clearance_includes_query_history(
+    tmp_path, monkeypatch
+):
+    calls = []
+
+    async def embed(model, texts):
+        calls.append((model, texts))
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(llm, "embed", embed)
+    write(tmp_path / "knowledge" / "test.md", "甲方案申請期限：七天")
+    config = {
+        "dataClassification": {"defaultClearance": "internal"},
+        "knowledge": {
+            "embeddingModel": "local-embed",
+            "classification": "internal",
+        },
+    }
+    base = next(
+        iter(project_lib.load_knowledge_bases(tmp_path, config).values())
+    )
+    assert await base.knowledge.search("甲方案申請期限")
+    assert len(calls) == 2
+    tracker = classification.Tracker(
+        classification.load_policy(config["dataClassification"]),
+        level="confidential",
+    )
+    previous = classification.current()
+    try:
+        classification.set_tracker(tracker)
+        with pytest.raises(classification.ClassificationError):
+            await base.knowledge.search("第二輪的機密問題")
+    finally:
+        classification.set_tracker(previous)
+    assert len(calls) == 2
+
+
+async def test_permitted_alternative_to_route_to():
+    rules = classification.load_policy(
+        {
+            "inputLevel": "confidential",
+            "defaultClearance": "internal",
+            "routeTo": "disabled",
+            "models": {"disabled": "confidential", "local": "confidential"},
+        }
+    )
+    assert classification.load_policy(rules.to_dict()) == rules
+    model = conftest.FakeModel([conftest.text_response("已讀")])
+    routed = classification.routed_model_fn(
+        model,
+        classification.Tracker(rules),
+        lambda: ["local"],
+        permitted=lambda: frozenset(["local"]),
+    )
+    async for _ in routed("cloud", [], [], {}):
+        pass
+    assert [item["model"] for item in model.requests] == ["local"]
+
+
+async def test_personal_retrieval_policy_change_invalidates_cache(
+    tmp_path, monkeypatch
+):
+    from harness.web.personal_knowledge import PersonalKnowledgeStore
+
+    store = PersonalKnowledgeStore(tmp_path)
+    config = tmp_path / "harness.yaml"
+    config.write_text("knowledge: {reranker: remote}\n")
+    item = store.create("owner", "筆記")
+    write(store.files_path(item.id) / "test.md", "申請期間七天")
+    first = store.knowledge_base(item)
+    config.write_text(
+        "knowledge: {reranker: remote}\n"
+        "dataClassification: {personalKnowledge: confidential, "
+        "defaultClearance: public}\n"
+    )
+    second = store.knowledge_base(item)
+    assert second is not first and second.classification == "confidential"
+
+    async def remote(*args):
+        raise AssertionError("不該送出")
+
+    monkeypatch.setattr(llm, "rerank", remote)
+    with pytest.raises(classification.ClassificationError, match="remote"):
+        await second.knowledge.search("申請期間")
+
+
+def test_authorized_route_does_not_load_other_candidates():
+    def fallback():
+        raise AssertionError("不需讀取其他候選")
+        yield "other"
+
+    rules = policy()
+    assert (
+        rules.pick(
+            rules.rank("confidential"),
+            fallback(),
+            permitted=frozenset(["local-gemma"]),
+        )
+        == "local-gemma"
+    )

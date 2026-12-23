@@ -796,6 +796,11 @@ def _account_routes(routes: web.RouteTableDef, mode: str) -> None:
         _set_cookie(request, response, store.create_login(user.id))
         return response
 
+    @routes.get("/api/admin/capacity")
+    async def run_capacity(request: web.Request) -> web.Response:
+        _require_admin(request)
+        return _json(_ws(request).capacity.snapshot())
+
     @routes.get("/api/admin/users")
     async def list_users(request: web.Request) -> web.Response:
         _require_admin(request)
@@ -2531,7 +2536,12 @@ async def _error_middleware(request: web.Request, handler):
     try:
         return await handler(request)
     except workspace_lib.WebError as error:
-        return _json({"error": str(error)}, status=error.status)
+        response = _json({"error": str(error)}, status=error.status)
+        if error.status in (429, 503) and request.path.startswith(
+            "/api/sessions"
+        ):
+            response.headers["Retry-After"] = "1"
+        return response
     except web.HTTPRequestEntityTooLarge:
         return _json({"error": "請求內容太大"}, status=413)
 
@@ -2546,26 +2556,45 @@ async def _stream_events(request: web.Request) -> web.StreamResponse:
         }
     )
     await response.prepare(request)
-    queue: asyncio.Queue = asyncio.Queue()
+    queue: asyncio.Queue = asyncio.Queue(maxsize=256)
     user = _user(request)
-    unsubscribe = _ws(request).subscribe(user, queue.put_nowait)
+    workspace = _ws(request)
+
+    def deliver(event):
+        if queue.full():
+            # 慢連線斷開後，前端透過 hello 重新讀取摘要和訊息。
+            unsubscribe()
+            workspace.capacity.slow_streams += 1
+            while not queue.empty():
+                queue.get_nowait()
+            queue.put_nowait(None)
+            return
+        queue.put_nowait(event)
+
+    unsubscribe = workspace.subscribe(user, deliver)
     request.app[_STREAMS].add(response)
     try:
         queue.put_nowait({"type": "hello"})
+        loop = asyncio.get_running_loop()
+        check_at = loop.time() + _HEARTBEAT
         while True:
-            try:
-                event = await asyncio.wait_for(queue.get(), _HEARTBEAT)
-            except TimeoutError:
-                # 登出、改密碼或帳號被停用後就不再推送。
+            if loop.time() >= check_at:
                 if not _still_logged_in(request, user):
                     break
-                await response.write(b": ping\n\n")
+                check_at = loop.time() + _HEARTBEAT
+            try:
+                async with asyncio.timeout_at(check_at):
+                    event = await queue.get()
+            except TimeoutError:
+                async with asyncio.timeout(_HEARTBEAT):
+                    await response.write(b": ping\n\n")
                 continue
             if event is None:
                 break
             text = json.dumps(event, ensure_ascii=False, default=str)
-            await response.write(f"data: {text}\n\n".encode())
-    except (ConnectionResetError, asyncio.CancelledError):
+            async with asyncio.timeout(_HEARTBEAT):
+                await response.write(f"data: {text}\n\n".encode())
+    except (TimeoutError, ConnectionResetError, asyncio.CancelledError):
         pass
     finally:
         unsubscribe()

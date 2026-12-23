@@ -79,6 +79,7 @@ from harness.builtin import shell
 from harness.builtin import web as web_tools
 from harness.web import accounts as accounts_lib
 from harness.web import agent_admin
+from harness.web import capacity
 from harness.web import categories as categories_lib
 from harness.web import classification_admin
 from harness.web import config as config_lib
@@ -349,7 +350,11 @@ class Workspace:
         # close() 停下的對話保留「執行中」的記錄，下次啟動時標成中斷。
         self._closing = False
         # 每個訂閱者只收到自己對話的事件，以使用者識別碼記下是誰。
-        self._listeners: dict[Listener, str] = {}
+        self._listeners: dict[str, dict[Listener, None]] = {}
+        self.capacity = capacity.RunCapacity(local=auth_mode == "local")
+        self._setup_access: (
+            tuple[accounts_lib.User, groups_lib.Access] | None
+        ) = None
         self._settings = config_lib.read_model_settings(project.root)
         self._overrides = config_lib.read_agent_overrides(project.root)
         # 啟動時的模型設定；網頁上改過 harness.yaml 之後，沒有自己設定
@@ -395,8 +400,15 @@ class Workspace:
         Returns:
             取消訂閱的函式。
         """
-        self._listeners[listener] = user.id
-        return lambda: self._listeners.pop(listener, None)
+        listeners = self._listeners.setdefault(user.id, {})
+        listeners[listener] = None
+
+        def unsubscribe() -> None:
+            listeners.pop(listener, None)
+            if not listeners and self._listeners.get(user.id) is listeners:
+                del self._listeners[user.id]
+
+        return unsubscribe
 
     def folder(
         self, user: accounts_lib.User, folder_id: str | None
@@ -2358,11 +2370,13 @@ class Workspace:
             chosen = state.options
             self._check_run_allowed(user, state.agent)
         else:
+            self._check_capacity(user)
+            access = self._access(user)
             if agent is None:
-                visible = self._visible_agents(self._access(user))
+                visible = self._visible_agents(access)
                 agent = visible[0] if visible else self.project.default_agent
             self._require_agent(user, agent)
-            self._check_run_allowed(user, agent)
+            self._check_run_allowed(user, agent, access)
             # 先檢查選項，不合法時不會留下空的對話。
             chosen = self._checked_options(
                 user, options or {}, _default_options(), agent
@@ -2376,19 +2390,19 @@ class Workspace:
             raise WebError(error.status, str(error)) from error
         if not text and not notes:
             raise WebError(400, "訊息不可以是空的")
-        if state is None:
-            state = self._create(user, agent)
+        if state is not None:
+            self._assert_idle(state)
+            self._check_capacity(user)
+        else:
+            state = self._create(user, agent, persist=False)
             own = self._own_agent(user, agent)
             if own is not None:
                 state.agent_label = own.name
-                self._save_meta(state)
             state.category = category
             if chosen != state.options or category is not None:
                 state.options = chosen
                 if chosen["tools"] is not None:
                     state.tools_agent = agent
-                self._save_meta(state)
-        self._assert_idle(state)
         if state.stop_reason == INTERRUPTED_STOP_REASON:
             loop.close_dangling_tool_calls(state.session, _INTERRUPTED_RESULT)
         if state.title == _UNTITLED:
@@ -2456,6 +2470,7 @@ class Workspace:
         self._check_run_allowed(user, state.agent)
         if not _resumable(state.session.messages):
             raise WebError(400, "這段對話沒有需要重試的內容")
+        self._check_capacity(user)
         folder = self._run_folder(user, state.options["folder"])
         if state.stop_reason == INTERRUPTED_STOP_REASON:
             loop.close_dangling_tool_calls(state.session, _INTERRUPTED_RESULT)
@@ -2487,6 +2502,7 @@ class Workspace:
                 400, f"說明不能超過 {_COMPACT_INSTRUCTIONS_LIMIT} 個字"
             )
         folder = self._run_folder(user, state.options["folder"])
+        self._check_capacity(user)
         state.compact_request = instructions
         self._start(state, None, user, folder)
         self._set_activity(state, {"kind": "compacting"})
@@ -3088,6 +3104,16 @@ class Workspace:
         await self.evals.close()
         await self.mcp.close()
 
+    def _check_capacity(self, user: accounts_lib.User) -> None:
+        # 到 _start 登記前沒有 await。拒絕時不能新增對話、補寫工具紀錄或改標題。
+        if self._closing:
+            raise WebError(503, "服務正在關閉")
+        status = self.capacity.rejection(user.id)
+        if status == 429:
+            raise WebError(status, "你的執行中對話已達上限，請稍後再試")
+        if status == 503:
+            raise WebError(status, "目前對話已滿，請稍後再試")
+
     def _start(
         self,
         state: _State,
@@ -3117,6 +3143,21 @@ class Workspace:
         state.task = asyncio.get_running_loop().create_task(
             self._execute(state, text)
         )
+        self.capacity.start(user.id)
+
+        def finished(task: asyncio.Task) -> None:
+            self.capacity.finish(user.id)
+            # create_task 後立刻取消時，coroutine 連 finally 都不會進入。
+            if state.task is task and task.cancelled():
+                state.status = "stopped"
+                state.compact_request = None
+                state.notice = state.stop_notice
+                self._emit(
+                    {"type": "run_stopped", "sessionId": state.session.id}
+                )
+                self._finish_run(state)
+
+        state.task.add_done_callback(finished)
 
     async def _execute(self, state: _State, text: str | None) -> None:
         session_id = state.session.id
@@ -3125,7 +3166,15 @@ class Workspace:
         folder = state.run_folder
         assert folder is not None
         try:
-            agent = self._run_agent(state)
+            # 只在同步組裝 agent 時重用同一次權限讀取。不可跨 await、
+            # 跨回合或沿用到工具執行時的即時權限判斷。
+            self._setup_access = (user, self._access(user))
+            try:
+                agent = self._run_agent(state)
+                viewer = self._ontology_viewer(user)
+                model_fn = self._classified_model_fn(state, user)
+            finally:
+                self._setup_access = None
             state.run_models = {
                 item.name: item.model or llm.default_model()
                 for item in delegation.reachable_agents(agent)
@@ -3136,8 +3185,7 @@ class Workspace:
             # 設定只影響這一輪（與它開出的 subagent）。
             llm.set_caller(self._caller(user, session_id, agent.name))
             # ontology 依這一輪是誰套用群組權限（型別、動作、知識庫）。
-            ontology_lib.set_viewer(self._ontology_viewer(user))
-            model_fn = self._classified_model_fn(state, user)
+            ontology_lib.set_viewer(viewer)
             compaction = self._routed_compaction(
                 state, user, await self._run_compaction()
             )
@@ -3188,18 +3236,21 @@ class Workspace:
                 }
             )
         finally:
-            self._keep_classification(state)
-            state.task = None
-            for pending in list(state.approvals.values()):
-                if not pending.future.done():
-                    pending.future.set_result(False)
-            state.approvals.clear()
-            state.activity = None
-            state.partial = ""
-            state.ended_at = _now()
-            if not self._closing:
-                self._save_meta(state)
-            self._touch(state)
+            self._finish_run(state)
+
+    def _finish_run(self, state: _State) -> None:
+        self._keep_classification(state)
+        state.task = None
+        for pending in list(state.approvals.values()):
+            if not pending.future.done():
+                pending.future.set_result(False)
+        state.approvals.clear()
+        state.activity = None
+        state.partial = ""
+        state.ended_at = _now()
+        if not self._closing:
+            self._save_meta(state)
+        self._touch(state)
 
     def _handle(self, state: _State, event: datatypes.Event) -> None:
         """把主迴圈的事件轉成給瀏覽器的事件。"""
@@ -3856,6 +3907,8 @@ class Workspace:
         下一次讀取專案或下一輪對話就生效。模型看模型中台最近一次的回覆
         （見 refresh_model_access）。
         """
+        if self._setup_access is not None and self._setup_access[0] is user:
+            return self._setup_access[1]
         if self._groups is None or self._live_admin(user):
             access = groups_lib.FULL_ACCESS
         else:
@@ -4342,13 +4395,18 @@ class Workspace:
             raise WebError(403, "管理者還沒有開放任何模型給你，請聯絡管理者。")
         return options[0]["name"]
 
-    def _check_run_allowed(self, user: accounts_lib.User, agent: str) -> None:
+    def _check_run_allowed(
+        self,
+        user: accounts_lib.User,
+        agent: str,
+        access: groups_lib.Access | None = None,
+    ) -> None:
         """這個人能不能用這個 agent 開始一輪對話。
 
         Raises:
             WebError: 所屬群組沒有開放這個 agent，或沒有開放任何模型。
         """
-        access = self._access(user)
+        access = access or self._access(user)
         if user_agents_lib.is_key(agent):
             # 自建的 agent 不歸群組的 agent 清單管，但只有建立的人能用；
             # 它的工具與知識庫在執行時依群組再限制一次。
@@ -4994,11 +5052,14 @@ class Workspace:
             return self.project.sessions_dir
         return migration.user_dir(self.project.root, owner) / "sessions"
 
-    def _create(self, user: accounts_lib.User, agent: str) -> _State:
+    def _create(
+        self, user: accounts_lib.User, agent: str, *, persist: bool = True
+    ) -> _State:
         self._require_agent(user, agent)
         session = sessions_lib.create(self._sessions_dir(user.id))
         state = self._track(session, agent, _now(), user.id)
-        self._save_meta(state)
+        if persist:
+            self._save_meta(state)
         return state
 
     def _find(self, owner: str, session_id: str) -> _State | None:
@@ -5188,9 +5249,12 @@ class Workspace:
                 if state is None:
                     return
                 owner = state.owner
-        for listener, user_id in list(self._listeners.items()):
-            if owner is None or user_id == owner:
-                listener(event)
+        if owner is None:
+            targets = [f for group in self._listeners.values() for f in group]
+        else:
+            targets = list(self._listeners.get(owner, {}))
+        for listener in targets:
+            listener(event)
 
 
 class _LivePermissions(permissions_lib.Permissions):

@@ -3171,3 +3171,53 @@ class TestExplainFailure:
         assert status == 400
         assert body["error"].startswith("連不上模型")
         assert "ModuleNotFoundError: No module named 'boto3'" in body["error"]
+
+
+@pytest.mark.parametrize("value", ["0", "-2", "1.5", ""])
+def test_invalid_capacity_is_rejected(tmp_path, monkeypatch, value):
+    monkeypatch.setenv("HARNESS_MAX_RUNS", value)
+    loaded = project_lib.load_project(make_project(tmp_path))
+    try:
+        with pytest.raises(ValueError, match="HARNESS_MAX_RUNS"):
+            server_lib.create_app(loaded)
+    finally:
+        loaded.close()
+
+
+async def test_capacity_immediate_cancel_and_retry(
+    tmp_path, fake_model, monkeypatch
+):
+    monkeypatch.setenv("HARNESS_MAX_RUNS", "1")
+    loaded = project_lib.load_project(make_project(tmp_path))
+    model = fake_model(
+        [RuntimeError("model error"), conftest.text_response("ok")]
+    )
+    ws = workspace_lib.Workspace(loaded, model_fn=model)
+    try:
+        first = ws.start_run(LOCAL, "cancel")["id"]
+        task = ws._states[first].task
+        ws.stop(LOCAL, first)
+        await asyncio.gather(task, return_exceptions=True)
+        assert ws.capacity.active == 0 and ws._states[first].status == "stopped"
+        retry = ws.start_run(LOCAL, "retry")["id"]
+        await asyncio.gather(ws._states[retry].task)
+        assert ws.capacity.active == 0 and ws._states[retry].status == "error"
+        busy = ws.start_run(LOCAL, "other")["id"]
+        for attempt in (
+            lambda: ws.retry(LOCAL, retry),
+            lambda: ws.compact(LOCAL, retry),
+            lambda: ws.start_run(LOCAL, "extra", session_id=retry),
+        ):
+            with pytest.raises(workspace_lib.WebError) as caught:
+                attempt()
+            assert caught.value.status == 503
+        assert ws._states[retry].compact_request is None
+        ws.stop(LOCAL, busy)
+        await asyncio.gather(ws._states[busy].task, return_exceptions=True)
+        ws.retry(LOCAL, retry)
+        await asyncio.gather(ws._states[retry].task)
+        assert ws.capacity.active == 0
+        assert ws._states[retry].status == "done"
+    finally:
+        await ws.close()
+        loaded.close()

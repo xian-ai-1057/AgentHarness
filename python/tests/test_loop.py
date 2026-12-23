@@ -328,3 +328,29 @@ async def test_run_with_none_after_reply_raises(fake_model):
 
     with pytest.raises(ValueError, match="沒有可以接續"):
         await harness.run(agent, None, session=session, model_fn=fake_model([]))
+
+
+async def test_cancel_relay_cleans_up_listener_and_work():
+    from harness import loop
+
+    ready = asyncio.Event()
+    cleaned = asyncio.Event()
+
+    async def work():
+        try:
+            ready.set()
+            await asyncio.Event().wait()
+        finally:
+            cleaned.set()
+
+    before = asyncio.all_tasks()
+    relay = loop._EventRelay()
+    stream = relay.relay_while(work())
+    reader = asyncio.create_task(anext(stream))
+    await ready.wait()
+    reader.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reader
+    await asyncio.sleep(0)
+    assert cleaned.is_set()
+    assert not asyncio.all_tasks() - before

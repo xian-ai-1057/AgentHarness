@@ -2032,3 +2032,21 @@ sudo systemctl enable --now harness
   沙盒裡執行（目前是單機模式，見[帳號與成員](#帳號與成員)）
 - 網頁版的「工作中」只列出這次啟動後跑過的對話；更早的對話仍然可以
   在列表裡打開、接著問
+
+## 多人對話容量與壓測
+
+Python Web 以一個 Workspace 為單位控制執行中回合。預設最多 100 個，帳號模式每人 5 個，本機模式每人上限和總量一致。部署時可用環境變數 `HARNESS_MAX_RUNS` 與 `HARNESS_MAX_RUNS_PER_USER` 調整，兩者須為正整數，改完需重啟。請按實際模型容量調低或提高。多個程序各自計算，這項限制不涵蓋 CLI、獨立評測、模型內部排程或每回合的子呼叫數。
+
+新對話、後續訊息、重試與手動壓縮都占用名額，等候工具核准也會占用。同一對話執行中再送訊息回 409。個人超額回 429，整體已滿回 503，兩者同時發生時優先回 503。超額請求沒有排入背景，也不會建立空對話。收到明確的容量拒絕時，參考 `Retry-After` 秒數，加上隨機延遲後有限次重試。連線逾時時先確認對話狀態，避免重複執行工具。
+
+管理者可透過現有登入狀態讀取 `GET /api/admin/capacity`。回傳上限、目前占用、尖峰、累計啟動數、各類拒絕次數及慢速 SSE 斷線次數。統計於程序重啟後歸零。單一 SSE 連線若積壓超過 256 個事件，伺服器結束該串流，前端重新連線時會重新讀取對話。這不會停止對話。
+
+在 python/ 目錄安裝開發環境後執行下列指令。測試使用暫存專案、100 個合成成員、各自的登入 Cookie 和 SSE 連線，預先建立 HTTP 連線再同時送出請求。模型替身等所有受理的回合都進入推論階段才一起放行，逐字回傳識別字串。測試檢查回覆與擁有者，並在受理數不符時失敗。
+
+```bash
+HARNESS_MAX_RUNS=100 HARNESS_MAX_RUNS_PER_USER=5 python benchmarks/chat.py --requests 100 --expect-accepted 100
+HARNESS_MAX_RUNS=100 HARNESS_MAX_RUNS_PER_USER=5 python benchmarks/chat.py --requests 500 --expect-accepted 100
+HARNESS_MAX_RUNS=500 HARNESS_MAX_RUNS_PER_USER=5 python benchmarks/chat.py --requests 500 --expect-accepted 500
+```
+
+`admissionP95Ms` 是從整批開始到收到 HTTP 回應的 P95，包含被拒絕的請求。`afterReleaseFirstP95Ms` 與 `afterReleaseEndP95Ms` 分別從放行到收到第一段文字與結束事件計算。這是同機、同一 event loop 的應用層測量，排除登入、TCP 握手、真實模型推論和外部工具，不能當作端到端服務水準。500 連線測試需要足夠的開啟檔案額度。

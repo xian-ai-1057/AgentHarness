@@ -259,8 +259,12 @@ Python Web 在帳號模式開放團隊版本。可先用獨立測試專案建立
 | 方法 | 路徑 | 內容 |
 |---|---|---|
 | POST | `/api/agents/:id/submit` | 傳入草稿的 `updatedAt`，由伺服器複製已儲存設定 |
-| GET | `/api/admin/releases` | 管理者取得版本、完整快照、工具差異 `toolReview`、群組與目前的 `revision` |
+| GET | `/api/admin/releases` | 管理者分頁取得版本、完整快照、工具差異 `toolReview`、群組、目前的 `revision` 與已發布版號 `activeVersion` |
 | POST | `/api/admin/releases/:id` | 傳入 `revision` 和 `action`。可用 `approve`、`reject`、`retire`、`restore`，核准時另填 `groupId` |
+
+版本清單依送審順序由新到舊。**舊版呼叫端若需完整清單，請改為逐頁查詢**。未指定條件時回傳最新 25 筆。可用 `view=pending`、`published`、`history` 或 `all` 篩選，`limit` 可設 1 到 50。沿用同一組條件，把回傳的 `nextBefore` 傳入下一次查詢的 `before`，直到 `nextBefore` 為 null。翻頁期間版本狀態可能變動，重新整理會從第一頁開始。
+
+金鑰管理使用 `view=apps`，僅回傳已發布或既有應用引用的版本摘要與群組，不包含指示和工具清單，也不接受分頁參數。簽發金鑰仍須核對 `publication`。
 
 草稿或版本狀態已變更時會回 409，請重新整理後再審核。聊天仍使用 `POST /api/sessions`，從 `GET /api/project` 的 `agents` 選取有 `team` 的項目，傳入其 `name` 作為 `agent`。
 

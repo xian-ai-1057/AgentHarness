@@ -4543,11 +4543,28 @@ class Workspace:
             raise WebError(404, "團隊 Agent 需要帳號模式。")
         return self._releases
 
-    def review_queue(self, user: accounts_lib.User) -> dict[str, Any]:
+    def review_queue(
+        self,
+        user: accounts_lib.User,
+        view: str = "all",
+        before: str | None = None,
+        limit: int = 25,
+    ) -> dict[str, Any]:
         if not self._live_admin(user):
             raise WebError(403, "只有管理者可以審核")
+        if view == "apps" and self.services is not None:
+            return {
+                "releases": self.services.catalog(),
+                "groups": self.group_names(),
+            }
+        if view not in releases.VIEWS or not 1 <= limit <= 50:
+            raise WebError(400, "請選擇有效的審核類別，每頁限 1 到 50 筆。")
+        rows = self._release_store().history(
+            self._tool_manifest(), view, before, limit + 1
+        )
         return {
-            "releases": self._release_store().history(self._tool_manifest()),
+            "releases": rows[:limit],
+            "nextBefore": rows[limit - 1]["id"] if len(rows) > limit else None,
             "groups": self.group_names(),
         }
 

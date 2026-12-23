@@ -634,3 +634,29 @@ async def test_release_tool_changes_do_not_reach_web_or_app(site):
         assert "read_file" in names
         assert "new_tool" not in names and "write_file" not in names
     assert {"new_tool", "write_file"} <= set(tool_names(s.model.requests[2]))
+
+
+async def test_app_catalog_only_shows_publishable_and_linked_labels(site):
+    s = await site()
+    boss, alice, body = await setup(s)
+    await issue(boss, body)
+    [published] = await queue(boss)
+    assert await decide(boss, published, "retire") == 200
+    for name, action in [("不相關", "reject"), ("新版本", "approve")]:
+        _, draft = await alice.api("POST", "/agents", {**LAWYER, "name": name})
+        assert await submit(alice, draft) == 201
+        assert (
+            await decide(boss, (await queue(boss))[0], action, "everyone")
+            == 200
+        )
+    _, data = await boss.api("GET", "/admin/releases?view=apps")
+    fresh, old = data["releases"]
+    assert fresh["agent"] == {"name": "新版本"}
+    assert (
+        old["agent"] == {"name": LAWYER["name"]} and old["status"] == "retired"
+    )
+    assert old["id"] == body["releaseId"]
+    assert "instructions" not in str(data) and "toolReview" not in str(data)
+    await issue(
+        boss, body, releaseId=fresh["id"], revision=fresh["publication"]
+    )

@@ -1318,6 +1318,7 @@ export interface ReleaseStatus {
 }
 
 export interface AgentRelease extends ReleaseStatus {
+  activeVersion: number | null;
   toolReview:
     | {
         source: string;
@@ -1350,7 +1351,17 @@ export interface ServiceApp {
 }
 
 export type ReviewAction = "approve" | "reject" | "retire" | "restore";
+export type ReviewView = "pending" | "published" | "history";
+export interface ReleaseCatalog {
+  releases: (Pick<
+    AgentRelease,
+    "id" | "version" | "author" | "groupId" | "publication" | "status"
+  > & { agent: { name: string } })[];
+  groups: Record<string, string>;
+}
+
 export interface ReviewQueue {
+  nextBefore: string | null;
   releases: AgentRelease[];
   groups: Record<string, string>;
 }

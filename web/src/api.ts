@@ -45,8 +45,10 @@ import type {
   PermissionSettings,
   PersonalKnowledgeBase,
   ProjectInfo,
+  ReleaseCatalog,
   ReviewAction,
   ReviewQueue,
+  ReviewView,
   RunCapacity,
   SearchResult,
   ServiceApp,
@@ -289,7 +291,13 @@ export const api = {
   // 自建 Agent（features.userAgents）。
   submitAgent: (id: string, updatedAt: number) =>
     request("POST", `/agents/${id}/submit`, { updatedAt }),
-  reviewQueue: () => request<ReviewQueue>("GET", "/admin/releases"),
+  reviewQueue: (view: ReviewView, before?: string) => {
+    const params = new URLSearchParams({ view });
+    if (before) params.set("before", before);
+    return request<ReviewQueue>("GET", `/admin/releases?${params}`);
+  },
+  releaseCatalog: () =>
+    request<ReleaseCatalog>("GET", "/admin/releases?view=apps"),
   reviewAgent: (
     id: string,
     revision: number,

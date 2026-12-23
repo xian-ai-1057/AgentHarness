@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
-import type { ReviewQueue, ServiceApp } from "../../../../src/web/protocol.ts";
+import type {
+  ReleaseCatalog,
+  ServiceApp,
+} from "../../../../src/web/protocol.ts";
 import { api } from "../../api.ts";
 import { ConfirmDialog, Modal } from "../shell/Dialog.tsx";
 import { Field } from "../shell/Field.tsx";
@@ -15,7 +18,7 @@ const statuses = {
   inactive: "版本已失效",
 };
 
-export function ServiceApps({ queue }: { queue: ReviewQueue }) {
+export function ServiceApps({ queue }: { queue: ReleaseCatalog }) {
   const [apps, setApps] = useState<ServiceApp[]>([]);
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
@@ -189,7 +192,7 @@ function IssueForm({
   close,
   issued,
 }: {
-  queue: ReviewQueue;
+  queue: ReleaseCatalog;
   labels: Map<string, string>;
   close: () => void;
   issued: (token: string) => void;

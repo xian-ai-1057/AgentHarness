@@ -2,6 +2,7 @@
 
 import dataclasses
 import hashlib
+import json
 import re
 import secrets
 import sqlite3
@@ -212,6 +213,28 @@ class ServiceStore:
             "expiresAt": expires * 1000,
             "keyVersion": version + 1,
         }
+
+    def catalog(self) -> list[dict[str, Any]]:
+        """只提供可選發布及既有應用引用的版本標籤，省去全部審核內容。"""
+        with closing(self._connect()) as db:
+            rows = db.execute("""
+                SELECT id,version,author,status,group_id,revision,snapshot
+                FROM agent_releases WHERE id IN (
+                    SELECT id FROM agent_releases WHERE status='published'
+                    UNION SELECT release_id FROM service_apps
+                ) ORDER BY rowid DESC""")
+            return [
+                {
+                    "id": row["id"],
+                    "version": row["version"],
+                    "agent": {"name": json.loads(row["snapshot"])["name"]},
+                    "author": row["author"],
+                    "status": row["status"],
+                    "groupId": row["group_id"],
+                    "publication": row["revision"],
+                }
+                for row in rows
+            ]
 
     def list_apps(self) -> list[dict[str, Any]]:
         with closing(self._connect()) as db:

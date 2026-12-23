@@ -1554,7 +1554,26 @@ def _user_agent_routes(routes: web.RouteTableDef) -> None:
     @routes.get("/api/admin/releases")
     async def review_queue(request: web.Request) -> web.Response:
         _require_admin(request)
-        return _json(_ws(request).review_queue(_user(request)))
+        params = request.query
+        view = params.get("view", "all")
+        before = params.get("before")
+        if (
+            any(
+                len(params.getall(k, [])) > 1
+                for k in ("view", "before", "limit")
+            )
+            or (
+                before is not None and not re.fullmatch(r"[0-9a-f]{32}", before)
+            )
+            or (view == "apps" and ("before" in params or "limit" in params))
+        ):
+            raise workspace_lib.WebError(400, "無效的版本清單參數。")
+        limit = _int_param(request, "limit")
+        return _json(
+            _ws(request).review_queue(
+                _user(request), view, before, 25 if limit is None else limit
+            )
+        )
 
     @routes.post("/api/admin/releases/{rid:[0-9a-f]{32}}")
     async def review_agent(request: web.Request) -> web.Response:

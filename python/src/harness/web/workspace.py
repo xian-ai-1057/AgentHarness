@@ -92,6 +92,7 @@ from harness.web import knowledge_admin
 from harness.web import knowledge_eval as eval_web
 from harness.web import mcp_admin
 from harness.web import migration
+from harness.web import model_access
 from harness.web import personal_knowledge as personal_lib
 from harness.web import releases
 from harness.web import services
@@ -163,11 +164,6 @@ _CONTEXT_WINDOW_TIMEOUT = 5
 _COMPACT_INSTRUCTIONS_LIMIT = 2000
 # 手動壓縮時對話太短、沒有可以壓縮的內容。
 NOTHING_TO_COMPACT = "nothing_to_compact"
-# 向模型中台查詢這個人能用哪些模型：結果保留多久、查不到時多久後再查、
-# 最多等多久（讀取專案資訊時會等它）。
-MODEL_ACCESS_TTL = 300
-_MODEL_ACCESS_RETRY = 60
-_MODEL_ACCESS_TIMEOUT = 5
 _LOG = logging.getLogger(__name__)
 _SESSION_ID = re.compile(r"^[\w-]+$")
 # subagent 步驟的結果只是給人瀏覽的，太長的部分不保留。
@@ -379,8 +375,7 @@ class Workspace:
         self._builtin_skills = project_lib.builtin_skills()
         # 個人 skill 的快取：使用者識別碼 → skills（網頁上改過時清掉）。
         self._personal_skill_cache: dict[str, dict[str, skills_lib.Skill]] = {}
-        # 模型中台回覆的「這個人能用的模型」：使用者識別 → (到期時間, 名稱)。
-        self._model_access: dict[str, tuple[float, frozenset[str] | None]] = {}
+        self._model_access = model_access.ModelAccess()
         # 從端點查到的各模型上下文上限（對話壓縮用）與查詢的時間。
         self._detected_windows: dict[str, int] = {}
         self._windows_checked = 0.0
@@ -781,7 +776,7 @@ class Workspace:
                 ignore_errors=True,
             )
         self._personal_skill_cache.pop(user.id, None)
-        self._model_access.pop(user.username, None)
+        self._model_access.remove(user.id)
         if self.auth_mode != "local":
             for directory in (
                 migration.user_dir(self.project.root, user.id),
@@ -1957,7 +1952,7 @@ class Workspace:
                 )
             return model_fn(model, messages, tools, params)
 
-        return call
+        return self._guard_model(user, call, routed=policy is not None)
 
     def _eval_finished(self, base_id: str, run: dict[str, Any]) -> None:
         if self.on_eval_finished is not None:
@@ -2004,7 +1999,7 @@ class Workspace:
         if policy is None:
             state.tracker = None
             classification_lib.set_tracker(None)
-            return self._model_fn
+            return self._guard_model(user, self._model_fn, routed=False)
         if state.classification and policy.rank(state.classification) < 0:
             raise classification_lib.ClassificationError(
                 "原對話的資料等級已不存在，請先請管理者確認設定。"
@@ -2025,13 +2020,14 @@ class Workspace:
             self._keep_classification(state)
             self._touch(state)
 
-        return classification_lib.routed_model_fn(
+        routed = classification_lib.routed_model_fn(
             self._model_fn,
             tracker,
             lambda: self._routing_candidates(user),
             on_route,
             permitted=lambda: self._allowed_models(user),
         )
+        return self._guard_model(user, routed, routed=True)
 
     def _routed_compaction(
         self,
@@ -4132,7 +4128,9 @@ class Workspace:
             return access
         # 設定的模型一個都不在中台的清單裡，多半是名稱寫法不同（例如中台
         # 用萬用字元開放）：不過濾，由中台在呼叫時把關。
-        if not any(item["name"] in models for item in self._model_options()):
+        if not self._model_access.required and not any(
+            item["name"] in models for item in self._model_options()
+        ):
             return access
         return dataclasses.replace(access, models=models)
 
@@ -4179,60 +4177,40 @@ class Workspace:
         )
 
     async def refresh_model_access(self, user: accounts_lib.User) -> None:
-        """向模型中台查詢這個人可以使用哪些模型，記下來給模型選單使用。
-
-        連 OpenAI 相容端點（LiteLLM Proxy）時，用這個人的身分（帳號模式
-        附 x-litellm-end-user-id）讀 GET /models：LiteLLM 依金鑰、團隊與
-        使用者的設定只列出能用的模型。結果保留 MODEL_ACCESS_TTL 秒。
-
-        查不到（中台沒有回應、不支援列出模型）或清單是空的時不限制，
-        真正的把關仍在中台：沒有權限的請求會被拒絕，並顯示看得懂的說明
-        （見 llm.explain_error）。直接連供應商時什麼都不做。
-        """
+        """送出前及選單讀取時更新中台清單，等待期間可能發生撤權。"""
         if not providers.uses_endpoint():
             return
-        key = user.username if self.auth_mode == "accounts" else ""
-        cached = self._model_access.get(key)
-        now = time.monotonic()
-        if cached is not None and cached[0] > now:
-            return
-        caller = self._caller(user, "", "")
-        headers = (
-            {llm.END_USER_HEADER: caller.headers()[llm.END_USER_HEADER]}
-            if caller is not None
-            else None
+        waited = await self._model_access.refresh(
+            user.id, self._caller(user, "", "")
         )
-        try:
-            found = await asyncio.wait_for(
-                model_catalog.list_models(
-                    providers.ENDPOINT, extra_headers=headers
-                ),
-                _MODEL_ACCESS_TIMEOUT,
-            )
-        # 查不到時照常使用，只是模型選單不過濾；原因記在伺服器的紀錄裡。
-        except Exception as error:  # noqa: BLE001
-            _LOG.warning("向模型中台查詢可用的模型失敗：%s", error)
-            self._model_access[key] = (now + _MODEL_ACCESS_RETRY, None)
-            return
-        names = {item.name for item in found}
-        # 設定裡可以寫成 litellm_proxy/<名稱>，兩種寫法都算。
-        names |= {llm.PROXY_PREFIX + name for name in names}
-        self._model_access[key] = (
-            now + MODEL_ACCESS_TTL,
-            frozenset(names) if names else None,
-        )
+        if waited and not self._live_active(user, same_role=True):
+            raise WebError(401, "身分或權限已變更，請重新登入。")
 
     def _allowed_models(self, user: accounts_lib.User) -> frozenset[str] | None:
-        """模型中台最近一次回覆的可用模型；沒有查過或查不到時為 None。"""
-        if not providers.uses_endpoint():
-            return None
-        key = user.username if self.auth_mode == "accounts" else ""
-        cached = self._model_access.get(key)
-        return cached[1] if cached is not None else None
+        return self._model_access.allowed(user.id)
+
+    def _guard_model(
+        self, user: accounts_lib.User, call: llm.ModelFn, *, routed: bool
+    ) -> llm.ModelFn:
+        """工具、核准、壓縮與評測都可能跨越快取期限。先更新再決定分級路由。"""
+
+        async def guarded(model, messages, tools, params):
+            await self.refresh_model_access(user)
+            if not routed and self._model_access.required:
+                allowed = self._allowed_models(user)
+                if not allowed or model not in allowed:
+                    raise classification_lib.ClassificationError(
+                        "中台未開放這個模型，已經停止。"
+                    )
+            async for item in call(model, messages, tools, params):
+                yield item
+
+        return guarded
 
     def forget_model_access(self) -> None:
         """模型連線或模型清單改了：下次重新向模型中台查詢。"""
         self._model_access.clear()
+        self._detected_windows = {}
         self._windows_checked = 0.0
 
     async def _context_windows(self) -> dict[str, int]:
@@ -4247,11 +4225,14 @@ class Workspace:
             return self._detected_windows
         self._windows_checked = now
         try:
-            self._detected_windows = await asyncio.wait_for(
+            detected = await asyncio.wait_for(
                 model_catalog.context_windows(), _CONTEXT_WINDOW_TIMEOUT
             )
         except (TimeoutError, model_catalog.CatalogError) as error:
             _LOG.info("查不到端點上模型的上下文上限：%s", error)
+        else:
+            if self._windows_checked == now:
+                self._detected_windows = detected
         return self._detected_windows
 
     async def _run_compaction(self) -> compaction_lib.Compaction | None:

@@ -494,6 +494,7 @@ def _session_routes(routes: web.RouteTableDef) -> None:
     @routes.post("/api/sessions")
     async def create_session(request: web.Request) -> web.Response:
         body = await _body(request)
+        await _ws(request).refresh_model_access(_user(request))
         summary = _ws(request).start_run(
             _user(request),
             _string(body, "text"),
@@ -594,6 +595,7 @@ def _session_routes(routes: web.RouteTableDef) -> None:
     @routes.post(f"/api/sessions/{session_id}/messages")
     async def send(request: web.Request) -> web.Response:
         body = await _body(request)
+        await _ws(request).refresh_model_access(_user(request))
         summary = _ws(request).start_run(
             _user(request),
             _string(body, "text"),
@@ -605,6 +607,7 @@ def _session_routes(routes: web.RouteTableDef) -> None:
     @routes.post(f"/api/sessions/{session_id}/retry")
     async def retry(request: web.Request) -> web.Response:
         await _body(request)
+        await _ws(request).refresh_model_access(_user(request))
         summary = _ws(request).retry(_user(request), _id(request))
         return _json(summary, status=202)
 
@@ -614,6 +617,7 @@ def _session_routes(routes: web.RouteTableDef) -> None:
         instructions = body.get("instructions") or ""
         if not isinstance(instructions, str):
             raise workspace_lib.WebError(400, "instructions 必須是文字")
+        await _ws(request).refresh_model_access(_user(request))
         summary = _ws(request).compact(
             _user(request), _id(request), instructions
         )
@@ -1734,6 +1738,8 @@ def _knowledge_eval_routes(routes: web.RouteTableDef, base: str) -> None:
     async def run_eval(request: web.Request) -> web.Response:
         base_id = request.match_info["base_id"]
         body = await _body(request)
+        if body.get("answerModel"):
+            await _ws(request).refresh_model_access(_user(request))
         started = _ws(request).start_eval(_user(request), base_id, body)
         _audit(
             request,

@@ -40,6 +40,8 @@ class Session:
         self.id = session_id or new_id()
         self.path = path
         self.messages = messages if messages is not None else []
+        # 寫入中途失敗時，記憶體中的訊息數會比成功保存的多。
+        self.saved_count = len(self.messages) if path is not None else 0
         self._unterminated = unterminated
 
     def append(self, message: datatypes.Message) -> None:
@@ -55,6 +57,7 @@ class Session:
         prefix = "\n" if self._unterminated else ""
         with self.path.open("a", encoding="utf-8") as file:
             file.write(prefix + json.dumps(message, ensure_ascii=False) + "\n")
+        self.saved_count += 1
         self._unterminated = False
 
 

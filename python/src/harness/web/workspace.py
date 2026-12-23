@@ -48,6 +48,7 @@ import shutil
 import sys
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable
 from collections.abc import Iterator
 from typing import Any
@@ -171,6 +172,8 @@ _SUBAGENT_RESULT_LIMIT = 4000
 _CUSTOM_TITLE_LIMIT = 100
 # 批次刪除或移動時，一次最多幾段對話。
 _BULK_LIMIT = 500
+# 帳號模式僅常駐最近使用的閒置全文，執行中與排隊中的回合另計。
+_IDLE_HISTORY_LIMIT = 128
 _SEARCH_LIMIT = 30
 _RECENT_LIMIT = 20
 _SNIPPET_LENGTH = 60
@@ -213,11 +216,32 @@ class _Pending:
     future: asyncio.Future
 
 
+@dataclasses.dataclass(frozen=True)
+class _StoredHistory:
+    """留在帳號目錄的全文。清單只需知道上次轉交給哪個 agent。"""
+
+    id: str
+    path: pathlib.Path
+    active_agent: str
+    count: int
+    modified: int
+
+    def read(self) -> sessions_lib.Session:
+        try:
+            if self.path.stat().st_mtime_ns == self.modified:
+                session = sessions_lib.load(self.path.parent, self.id)
+                if len(session.messages) == self.count:
+                    return session
+        except OSError as error:
+            raise WebError(503, "無法讀取對話紀錄，請稍後再試") from error
+        raise WebError(409, "對話紀錄已變動，請管理者確認檔案後重新載入服務")
+
+
 @dataclasses.dataclass
 class _State:
     """一段對話的執行狀態。agent 是起始的 agent。"""
 
-    session: sessions_lib.Session
+    history: sessions_lib.Session | _StoredHistory
     agent: str
     title: str
     updated_at: float
@@ -283,6 +307,12 @@ class _State:
     routed_model: str | None = None
     # 這一輪的資料分級紀錄（沒有啟用時為 None）。
     tracker: classification_lib.Tracker | None = None
+
+    @property
+    def session(self) -> sessions_lib.Session:
+        # _require 在操作單一對話前取回全文。執行、排隊及工具核准期間不可換出。
+        assert isinstance(self.history, sessions_lib.Session)
+        return self.history
 
 
 class Workspace:
@@ -354,6 +384,7 @@ class Workspace:
         )
         self._model_fn = model_fn or llm.complete
         self._states: dict[str, _State] = {}
+        self._idle: OrderedDict[str, _State] = OrderedDict()
         # close() 停下的對話保留「執行中」的記錄，下次啟動時標成中斷。
         self._closing = False
         # 每個訂閱者只收到自己對話的事件，以使用者識別碼記下是誰。
@@ -758,6 +789,7 @@ class Workspace:
             if state.task is not None:
                 state.stop_notice = ACCOUNT_CHANGED_NOTICE
                 state.task.cancel()
+            self._idle.pop(session_id, None)
             del self._states[session_id]
         if self._groups is not None:
             self._groups.remove_member(user.id)
@@ -2726,6 +2758,7 @@ class Workspace:
         _meta_path(state.session.path.parent, session_id).unlink(
             missing_ok=True
         )
+        self._idle.pop(session_id, None)
         del self._states[session_id]
         self._send(state, {"type": "session_deleted", "sessionId": session_id})
 
@@ -2909,7 +2942,11 @@ class Workspace:
         results = []
         for state in states:
             title = self._title(state)
-            snippet = _find_snippet(state.session.messages, pattern)
+            # 搜尋逐筆讀取，避免把整個帳號的對話重新塞回快取。
+            history = state.history
+            if isinstance(history, _StoredHistory):
+                history = history.read()
+            snippet = _find_snippet(history.messages, pattern)
             if snippet is None and not pattern.search(title):
                 continue
             results.append(_search_result(state, title, snippet))
@@ -3260,6 +3297,7 @@ class Workspace:
         folder: folders_lib.Folder,
     ) -> None:
         """設定好執行中的狀態，再把執行放進背景。"""
+        self._idle.pop(state.session.id, None)
         state.run_user = user
         state.run_folder = folder
         state.stop_notice = None
@@ -3446,6 +3484,8 @@ class Workspace:
         # 應用只查結果，每次呼叫都是新對話。完成後釋放完整的工具歷史。
         if isinstance(state.run_user, services.ServiceUser):
             self._states.pop(state.session.id, None)
+        elif not self._closing:
+            self._cache_idle(state)
 
     def _handle(self, state: _State, event: datatypes.Event) -> None:
         """把主迴圈的事件轉成給瀏覽器的事件。"""
@@ -5499,7 +5539,41 @@ class Workspace:
         )
         _restore_meta(state, meta)
         self._mark_interrupted(state, meta)
+        self._cache_idle(state)
         return state
+
+    def _cache_idle(self, state: _State) -> None:
+        # 本機模式和 CLI 共用同一份檔案。應用任務另有獨立的結果讀取流程。
+        if (
+            self.auth_mode != "accounts"
+            or state.owner.startswith(services.PREFIX)
+            or state.task is not None
+        ):
+            return
+        sid = state.session.id
+        if self._states.get(sid) is not state:
+            return
+        self._idle[sid] = state
+        self._idle.move_to_end(sid)
+        if len(self._idle) <= _IDLE_HISTORY_LIMIT:
+            return
+        _, old = self._idle.popitem(last=False)
+        session = old.session
+        path = session.path
+        if path is None or len(session.messages) != session.saved_count:
+            return
+        try:
+            modified = path.stat().st_mtime_ns
+        except OSError:
+            # 檔案異常時保留記憶體中的紀錄，不影響其他帳號。
+            return
+        active = old.agent
+        if not user_agents_lib.is_key(active):
+            entry = self.project.agents[active]
+            active = delegation.active_agent(entry, session.messages).name
+        old.history = _StoredHistory(
+            session.id, path, active, len(session.messages), modified
+        )
 
     def _mark_interrupted(self, state: _State, meta: dict[str, Any]) -> None:
         """伺服器在這段對話執行到一半時停掉的話，把它標成被中斷。
@@ -5564,7 +5638,7 @@ class Workspace:
             or state.stop_reason == INTERRUPTED_STOP_REASON
         ):
             meta["running"] = True
-        _write_meta(state.session.path.parent, state.session.id, meta)
+        _write_meta(state.history.path.parent, state.history.id, meta)
 
     def _title(self, state: _State) -> str:
         return state.custom_title or state.title
@@ -5574,6 +5648,9 @@ class Workspace:
         state = self._find(user.id, session_id)
         if state is None:
             raise WebError(404, f"找不到對話：{session_id}")
+        if isinstance(state.history, _StoredHistory):
+            state.history = state.history.read()
+        self._cache_idle(state)
         return state
 
     def _track(
@@ -5594,7 +5671,7 @@ class Workspace:
             (m for m in session.messages if m.get("role") == "user"), None
         )
         state = _State(
-            session=session,
+            history=session,
             agent=agent_name,
             title=_title(first.get("content") or "") if first else _UNTITLED,
             updated_at=updated,
@@ -5630,6 +5707,8 @@ class Workspace:
                 else self._user_agent(state.agent)
             )
             label = own.name if own is not None else state.agent_label
+        elif isinstance(state.history, _StoredHistory):
+            active_name = state.history.active_agent
         else:
             entry = self.project.agents[state.agent]
             active_name = delegation.active_agent(
@@ -5637,7 +5716,7 @@ class Workspace:
             ).name
         pending = next(iter(state.approvals.values()), None)
         summary = {
-            "id": state.session.id,
+            "id": state.history.id,
             "title": self._title(state),
             "agent": active_name,
             "model": state.options["model"],
@@ -6190,7 +6269,7 @@ def _search_result(
     state: _State, title: str, snippet: str | None = None
 ) -> dict[str, Any]:
     result = {
-        "id": state.session.id,
+        "id": state.history.id,
         "title": title,
         "updatedAt": state.updated_at,
     }

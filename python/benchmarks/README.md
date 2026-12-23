@@ -93,11 +93,23 @@ python benchmarks/endpoint.py --port 8000 --web 1 --api 1 --run
   export HARNESS_MAX_RUNS=100 HARNESS_MAX_RUNS_PER_APP=80
   export HARNESS_MAX_QUEUED_RUNS=400 HARNESS_MAX_QUEUED_PER_OWNER=400
   export HARNESS_QUEUE_TIMEOUT_SECONDS=60
-  python benchmarks/endpoint.py --web 100 --api 0 --timeout 180 --run
-  python benchmarks/endpoint.py --web 100 --api 400 --timeout 180 --run
+  python benchmarks/endpoint.py --web 100 --api 0 --timeout 180 \
+    --min-peak 100 --recovery-timeout 60 --run
+  python benchmarks/endpoint.py --web 100 --api 400 --timeout 180 \
+    --min-peak 100 --recovery-timeout 60 --run
 )
 ```
 
 每個 Web 請求使用不同帳號和 SSE 連線。API 請求共用一個應用，透過最長等待 10 秒的 GET 取回結果。每次同批送出 1 到 500 筆，先建立連線，不重送失敗請求。單一應用有機會占滿整個等待佇列，正式站台需調低每個身分上限。預留足夠的檔案描述符，確認 Web、模型服務和測試程序均可開啟所需連線。
 
-逐入口回報 POST 狀態分布、任務結果與毫秒 P50、P95、P99。`admissionMs` 計算成功受理的時間，`firstMs` 計算收到 SSE 第一段文字的時間，API 無此數據。`endMs` 涵蓋有完整答案的請求，包含答錯數字。各指標從該筆開始送出時計算。拒絕、錯誤、回覆不符或超時會以非零代碼結束。需一起檢查結果分布、`capacity.peak`、等待數和逾時，並對照 vLLM 實際排程。送出 100 筆不保證有 100 筆同時推論。數字題只檢查傳輸、身分和短回答，長上下文、工具和 RAG 需另測。
+### 如何判斷突發後能否恢復
+
+`--min-peak 100` 要求原批次的 `capacity.peak` 至少為 100。這是 Web 同時持有執行名額的回合數，包含等待模型的時間。GPU 同時推論數仍須看 vLLM。省略或設為 0 會略過最低峰值檢查。
+
+`--recovery-timeout 60` 讓測試程序在原批次所有請求收到結果或逾時後，另外用最多 60 秒驗證服務。這是測試參數範例，正式門檻請依服務要求設定。省略或設為 0 不送額外請求。
+
+1. 先保存原批次的 `capacity`，等待 `active` 和 `queued` 同為 0。每 100 ms 複查一次，`recovery.idleAfterMs` 記錄首次觀察到清空的耗時。
+2. 只測有使用的入口，依序各送一題新數字。Web 用另一個預連線帳號，API 沿用原應用並改用新的冪等鍵。每題後確認名額已釋放。這些請求另列於 `recovery.probes`，不計入批次峰值、延遲或吞吐。
+3. `recovery.elapsedMs` 從原批次結束算起，包含清空、回答和再次釋放的時間。只在 `recovery.status` 為 `verified` 時代表驗證成功。超過總時限為 `timeout`，個別題目仍受 `--timeout` 限制。即使恢復成功，原批次若失敗或峰值不足仍會回傳 `passed: false` 並以非零代碼結束。
+
+逐入口回報 POST 狀態分布、任務結果與毫秒 P50、P95、P99。`admissionMs` 計算成功受理的時間，`firstMs` 計算收到 SSE 第一段文字的時間，`lastMs` 計算正常結束的串流收到最後一段非空文字的時間，API 輪詢沒有這兩項數據。`endMs` 涵蓋有完整答案的請求，包含答錯數字。各請求的延遲從該筆開始送出時計算。`correctPerSecond` 以原批次答對數除以整批耗時 `seconds`，另須核對拒絕和錯誤筆數。拒絕、錯誤、回覆不符或超時會以非零代碼結束。需一起檢查結果分布、`capacity.peak`、等待數和逾時，並對照 vLLM 實際排程。送出 100 筆不保證有 100 筆同時推論。數字題只檢查傳輸、身分和短回答，長上下文、工具和 RAG 需另測。

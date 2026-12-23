@@ -1494,6 +1494,9 @@ export interface AdminAgentList {
 
 /** GET /api/admin/capacity，僅限管理者。 */
 export interface RunCapacity {
+  draining: boolean;
+  revision: string;
+  rejectedDraining: number;
   maxRuns: number;
   maxRunsPerUser: number;
   maxRunsPerApp: number;

@@ -3232,10 +3232,16 @@ class Workspace:
         await self.evals.close()
         await self.mcp.close()
 
-    def _check_capacity(self, user: accounts_lib.User) -> None:
-        # 到 _start 登記前沒有 await。拒絕時不能新增對話、補寫工具紀錄或改標題。
+    def check_admission(self) -> None:
         if self._closing:
             raise WebError(503, "服務正在關閉")
+        if self.capacity.draining:
+            self.capacity.rejected_draining += 1
+            raise WebError(503, "維護期間暫停受理新回合，請稍後再試")
+
+    def _check_capacity(self, user: accounts_lib.User) -> None:
+        # 等待模型清單時管理者可能開始維護。從這裡到登記名額不可 await。
+        self.check_admission()
         status = self.capacity.rejection(
             user.id, app=isinstance(user, services.ServiceUser)
         )

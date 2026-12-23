@@ -2342,7 +2342,10 @@ class TestRunCapacity:
         assert len((await alice.api("GET", "/sessions"))[1]) == 1
         status, metrics = await boss.api("GET", path)
         assert status == 200
+        assert len(metrics.pop("revision")) == 32
         assert metrics == dict(
+            draining=False,
+            rejectedDraining=0,
             maxRuns=2,
             maxRunsPerUser=1,
             maxRunsPerApp=1,

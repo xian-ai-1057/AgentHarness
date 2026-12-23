@@ -53,6 +53,8 @@ python benchmarks/chat.py --team --classified --requests 500 --expect-accepted 1
 )
 ```
 
+在上述指令加上 `--drain` 做維護演練。每批先確認執行數與排隊數，透過管理者 API 暫停受理，驗證新回合被拒，再放行模型。所有已受理請求都要完成且各執行一次。清空後再次確認仍拒絕新回合，最後恢復受理。每批兩次拒絕另記在 `maintenanceProbes`，不計入原有請求的狀態分布。批次時間包含暫停操作，請與一般效能測試分開。
+
 ## 固定測試條件
 
 兩張 GPU 在同一台主機。先比較 vLLM 內建的兩個 Data Parallel 副本與單一 Tensor Parallel 雙卡模型，兩組輪流獨占相同的 GPU，不同時啟動。先確定單卡載入後可用 KV cache 足以容納目標工作量。FP8 權重量化不代表 KV cache 也採用 FP8。每次記錄 GPU、互連拓樸、驅動程式、映像 digest、vLLM 版本、模型 revision、量化方式、tokenizer、chat template、context、prefix caching 和啟動時公布的 KV cache 容量。

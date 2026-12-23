@@ -121,7 +121,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     Overloaded:
-      description: 目前沒有可用容量
+      description: 目前沒有可用容量，或維護期間暫停受理新回合
       headers:
         Retry-After: { schema: { type: integer, minimum: 1 } }
       content:

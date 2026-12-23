@@ -1,12 +1,24 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { RunCapacity } from "../../../../src/web/protocol.ts";
 import { api } from "../../api.ts";
+import { ConfirmDialog } from "../shell/Dialog.tsx";
+
+function sampleNow(data: RunCapacity) {
+  return {
+    data,
+    time: new Date().toLocaleTimeString("zh-TW", { hour12: false }),
+  };
+}
 
 export function Capacity() {
   const [sample, setSample] = useState<{ data: RunCapacity; time: string }>();
   const [error, setError] = useState<string>();
+  const [confirming, setConfirming] = useState(false);
   const refresh = useRef<() => void>(() => {});
   useEffect(() => {
+    // 對話方塊保留開啟時的狀態及版本，避免輪詢時操作方向被改變。
+    if (confirming) return;
     let closed = false;
     let timer: ReturnType<typeof setTimeout>;
     let pending = false;
@@ -17,10 +29,7 @@ export function Capacity() {
       try {
         const data = await api.capacity();
         if (closed) return;
-        setSample({
-          data,
-          time: new Date().toLocaleTimeString("zh-TW", { hour12: false }),
-        });
+        setSample(sampleNow(data));
         setError(undefined);
       } catch (e) {
         if (closed) return;
@@ -36,9 +45,10 @@ export function Capacity() {
       closed = true;
       clearTimeout(timer);
     };
-  }, []);
+  }, [confirming]);
 
   const data = sample?.data;
+  const action = data?.draining ? "恢復受理" : "暫停受理";
   return (
     <section className="settings-body" aria-labelledby="capacity-title">
       <div className="members-head">
@@ -68,6 +78,50 @@ export function Capacity() {
       )}
       {data && (
         <>
+          {data.revision && (
+            <div className="box box-row">
+              <div>
+                <strong role="status">
+                  {data.draining
+                    ? data.active || data.queued
+                      ? "已暫停受理，等待既有回合結束"
+                      : "已暫停受理，執行與排隊數均為零"
+                    : "開放受理新回合"}
+                </strong>
+                <p className="help">
+                  適用於網頁對話和應用
+                  API。重啟後恢復受理，知識庫評測與其他寫入需另行管理。
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => setConfirming(true)}
+              >
+                {action}
+              </button>
+            </div>
+          )}
+          {confirming &&
+            createPortal(
+              <ConfirmDialog
+                title={`${action}新回合？`}
+                confirmLabel={action}
+                onClose={() => setConfirming(false)}
+                onConfirm={async () => {
+                  const updated = await api.setDraining(
+                    !data.draining,
+                    data.revision,
+                  );
+                  setSample(sampleNow(updated));
+                }}
+              >
+                {data.draining
+                  ? "所有成員和應用都能再次送出新回合。請先確認維護已結束。"
+                  : "所有成員和應用送出的新回合將收到 503。已受理的回合照常執行或排隊，仍可核准工具、停止和查詢。"}
+              </ConfirmDialog>,
+              document.body,
+            )}
           <div className="box capacity-usage">
             <div className="box-row">
               <span>執行中對話</span>
@@ -83,11 +137,13 @@ export function Capacity() {
             />
             <div className="box-row">
               <span>
-                {data.active >= data.maxRuns
-                  ? data.maxQueued && (data.queued ?? 0) < data.maxQueued
-                    ? "執行名額已滿，新請求將排隊"
-                    : "已滿載，請稍後再送出"
-                  : `可再執行 ${data.maxRuns - data.active} 個對話`}
+                {data.draining
+                  ? "僅處理已受理的回合"
+                  : data.active >= data.maxRuns
+                    ? data.maxQueued && (data.queued ?? 0) < data.maxQueued
+                      ? "執行名額已滿，新請求將排隊"
+                      : "已滿載，請稍後再送出"
+                    : `可再執行 ${data.maxRuns - data.active} 個對話`}
               </span>
               <span className="subtle">
                 每人上限 {data.maxRunsPerUser} · 每個應用上限{" "}
@@ -135,6 +191,7 @@ export function Capacity() {
                 ["個人超額拒絕（429）", data.rejectedPerUser],
                 ["應用超額拒絕（429）", data.rejectedPerApp],
                 ["總量超額拒絕（503）", data.rejectedGlobal],
+                ["維護期間拒絕（503）", data.rejectedDraining],
                 ["串流積壓斷線", data.slowStreams],
               ] as const
             ).map(

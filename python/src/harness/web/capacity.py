@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import uuid
 from collections import Counter
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -48,6 +49,14 @@ class RunCapacity:
         self.active = self.peak = self.started = 0
         self.user_rejections = self.global_rejections = 0
         self.slow_streams = 0
+        self.draining = False
+        self.rejected_draining = 0
+        self.revision = uuid.uuid4().hex
+
+    def set_draining(self, enabled: bool) -> None:
+        # 只影響新回合。已登記名額的 task 仍須能取得執行機會。
+        self.revision = uuid.uuid4().hex
+        self.draining = enabled
 
     def _available(self, slot: Slot) -> bool:
         return (
@@ -136,8 +145,11 @@ class RunCapacity:
                 ready.set_result(None)
                 return
 
-    def snapshot(self) -> dict[str, int]:
-        data = {
+    def snapshot(self) -> dict[str, int | str]:
+        data: dict[str, int | str] = {
+            "draining": self.draining,
+            "revision": self.revision,
+            "rejectedDraining": self.rejected_draining,
             "maxRuns": self.total,
             "maxRunsPerUser": self.per_user,
             "maxRunsPerApp": self.per_app,

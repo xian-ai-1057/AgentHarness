@@ -292,3 +292,209 @@ async def test_long_poll_only_observes_own_live_job(
         gate.set()
         assert (await finish(s.client, app, sid))["status"] == "done"
         assert seen == ["one"]
+
+
+async def drain(boss, enabled=True):
+    _, data = await boss.api("GET", "/admin/capacity")
+    status, updated = await boss.api(
+        "PUT",
+        "/admin/capacity",
+        {"draining": enabled, "revision": data["revision"]},
+    )
+    assert status == 200 and updated["draining"] is enabled
+    return updated
+
+
+async def test_drain_preserves_queued_work_and_idempotency(
+    site, limits, monkeypatch
+):
+    s = await site([conftest.text_response("done") for _ in range(3)])
+    boss, alice, body = await setup(s)
+    app = await issue(boss, body)
+    ws, gate, seen = await pause(s, monkeypatch)
+    _, first = await alice.api("POST", "/sessions", {"text": "one"})
+    await wait_for_model(seen)
+    second = await (await call(s.client, app, text="two")).json()
+    assert second["queued"]
+    data = await drain(boss)
+    assert data["active"] == data["queued"] == 1
+
+    async def unexpected(*args):
+        pytest.fail("暫停受理時不應為新回合查詢模型清單")
+
+    with monkeypatch.context() as change:
+        change.setattr(ws, "refresh_model_access", unexpected)
+        replay = await call(s.client, app, text="two")
+        assert replay.status == 200 and await replay.json() == second
+        assert (await call(s.client, app, text="changed")).status == 409
+        rejected = await call(s.client, app, key="new")
+        assert rejected.status == 503 and rejected.headers["Retry-After"] == "1"
+        assert "暫停" in (await rejected.json())["error"]
+        assert (await alice.api("POST", "/sessions", {"text": "other"}))[
+            0
+        ] == 503
+    assert len((await alice.api("GET", "/sessions"))[1]) == 1
+    gate.set()
+    assert (await alice.wait_idle(first["id"]))["summary"]["status"] == "done"
+    assert (await finish(s.client, app, second["id"]))["output"] == "done"
+    for action in ("messages", "compact"):
+        status, _ = await alice.api(
+            "POST", f"/sessions/{first['id']}/{action}", {"text": "other"}
+        )
+        assert status == 503
+    assert seen == ["one", "two"]
+    data = await drain(boss, False)
+    assert data["active"] == data["queued"] == data["rejectedGlobal"] == 0
+    assert data["rejectedDraining"] == 4
+    fresh = await call(s.client, app, key="new")
+    assert fresh.status == 202
+    await finish(s.client, app, (await fresh.json())["id"])
+    assert len(seen) == 3
+
+
+async def test_drain_during_model_lookup(site, monkeypatch):
+    s = await site()
+    boss, alice, body = await setup(s)
+    app = await issue(boss, body)
+    ws = s.client.server.app[server._WORKSPACE]
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def lookup(user):
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setattr(ws, "refresh_model_access", lookup)
+    pending = asyncio.create_task(call(s.client, app))
+    async with asyncio.timeout(3):
+        await entered.wait()
+        await drain(boss)
+        release.set()
+        assert (await pending).status == 503
+    assert not s.model.requests and not ws._states
+
+
+async def test_drain_still_allows_approval(site):
+    s = await site(
+        [
+            conftest.tool_response(test_web_accounts.WRITE),
+            conftest.text_response("ok"),
+        ]
+    )
+    boss = await s.login("boss", password_of("boss"))
+    alice = await s.login("alice", password_of("alice"))
+    await alice.listen()
+    _, first = await alice.api("POST", "/sessions", {"text": "寫入"})
+    approval = (await alice.wait_for("approval"))["approval"]
+    assert (await drain(boss))["active"] == 1
+    path = f"/sessions/{first['id']}/approvals/{approval['id']}"
+    assert (await alice.api("POST", path, {"decision": "once"}))[0] == 200
+    await alice.wait_for("run_end")
+    _, metrics = await boss.api("GET", "/admin/capacity")
+    assert metrics["active"] == 0 and metrics["draining"]
+
+
+async def test_drain_admin_revision_and_audit(site, monkeypatch):
+    import sqlite3
+
+    s = await site()
+    boss, alice, _ = await setup(s)
+    path = "/admin/capacity"
+    _, current = await boss.api("GET", path)
+    assert current["draining"] is False
+    body = {"draining": True, "revision": current["revision"]}
+    assert (await s.anonymous().api("PUT", path, body))[0] == 401
+    assert (await alice.api("PUT", path, body))[0] == 403
+    for bad in (
+        {},
+        {"draining": True},
+        {**body, "draining": 1},
+        {**body, "extra": True},
+    ):
+        assert (await boss.api("PUT", path, bad))[0] == 400
+
+    log = s.client.server.app[server._AUDIT]
+
+    def fault(*args, **kwargs):
+        raise sqlite3.OperationalError("failure")
+
+    with monkeypatch.context() as change:
+        change.setattr(log, "record", fault)
+        assert (await boss.api("PUT", path, body))[0] == 503
+    assert (await boss.api("GET", path))[1] == current
+    status, paused = await boss.api("PUT", path, body)
+    assert (
+        status == 200
+        and paused["draining"]
+        and paused["revision"] != body["revision"]
+    )
+    assert (await boss.api("PUT", path, body))[0] == 409
+    assert await drain(boss) == paused
+    await drain(boss, False)
+    assert (await boss.api("PUT", path, body))[0] == 409
+    _, history = await boss.api("GET", "/admin/audit?category=settings")
+    assert [x["action"] for x in history["entries"]] == [
+        "settings.resume",
+        "settings.drain",
+    ]
+    assert log.verify()["ok"]
+
+
+async def test_drain_allows_cancel_and_resets_after_restart(
+    site, limits, monkeypatch
+):
+    s = await site([conftest.text_response("one")])
+    boss, alice, body = await setup(s)
+    app = await issue(boss, body, canCancel=True)
+    ws, gate, seen = await pause(s, monkeypatch)
+    _, first = await alice.api("POST", "/sessions", {"text": "one"})
+    await wait_for_model(seen)
+    second = await (await call(s.client, app)).json()
+    assert second["queued"]
+    paused = await drain(boss)
+    assert (
+        await call(s.client, app, second["id"], method="DELETE")
+    ).status == 202
+    assert (await alice.api("POST", f"/sessions/{first['id']}/stop", {}))[
+        0
+    ] == 200
+    await alice.wait_idle(first["id"])
+    assert (await alice.api("POST", f"/sessions/{first['id']}/retry", {}))[
+        0
+    ] == 503
+    assert (await finish(s.client, app, second["id"]))["status"] == "stopped"
+    assert seen == ["one"] and ws.capacity.active == 0
+    await s.client.close()
+    with project.load_project(s.root) as loaded:
+        async with TestClient(
+            TestServer(server.create_app(loaded, model_fn=s.model))
+        ) as client:
+            path = "/api/admin/capacity"
+            current = await (
+                await client.get(path, headers=boss.headers)
+            ).json()
+            assert (
+                current["draining"] is False
+                and current["revision"] != paused["revision"]
+            )
+            stale = {"draining": True, "revision": paused["revision"]}
+            assert (
+                await client.put(path, headers=boss.headers, json=stale)
+            ).status == 409
+
+
+async def test_drain_revoked_session_during_body_read(site, monkeypatch):
+    s = await site()
+    boss = await s.login("boss", password_of("boss"))
+    ws = s.client.server.app[server._WORKSPACE]
+    original = server._body
+
+    async def logout(request):
+        body = await original(request)
+        request.app[server._ACCOUNTS].end_login(request.cookies[server.COOKIE])
+        return body
+
+    monkeypatch.setattr(server, "_body", logout)
+    body = {"draining": True, "revision": ws.capacity.revision}
+    assert (await boss.api("PUT", "/admin/capacity", body))[0] == 403
+    assert not ws.capacity.draining

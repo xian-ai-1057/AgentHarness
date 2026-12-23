@@ -89,6 +89,7 @@ async def run(
     expected_peak=None,
     delay_ms=0,
     rounds=1,
+    drain=False,
 ):
     (root / "agents").mkdir()
     config = "name: load\ndefaultAgent: main\n"
@@ -193,6 +194,38 @@ dataClassification:
                 await asyncio.gather(*(warm(c) for c in senders[i : i + 50]))
             server._warm_up()
             prior = {}
+
+            if drain:
+                admin = store.find_user("admin")
+                login = store.create_login(admin.id)
+                reviewer = {"Cookie": f"{server.COOKIE}={login}"}
+
+            async def set_draining(enabled, active_count, waiting_count):
+                url = site.make_url("/api/admin/capacity")
+                async with http.get(url, headers=reviewer) as reply:
+                    reply.raise_for_status()
+                    current = await reply.json()
+                assert current["draining"] is not enabled
+                assert current["active"] == active_count
+                assert current.get("queued", 0) == waiting_count
+                async with http.put(
+                    url,
+                    headers=reviewer,
+                    json={"draining": enabled, "revision": current["revision"]},
+                ) as reply:
+                    reply.raise_for_status()
+                    assert (await reply.json())["draining"] is enabled
+
+            async def probe():
+                path = "/api/v1/runs" if service else "/api/sessions"
+                key = secrets.token_hex(12)
+                async with senders[0].post(
+                    site.make_url(path),
+                    headers={"Idempotency-Key": key} if service else {},
+                    json={"text": "maintenance"},
+                ) as reply:
+                    assert reply.status == 503
+                    assert "暫停" in (await reply.json())["error"]
 
             async def burst(index):
                 nonlocal entered, peak
@@ -302,6 +335,9 @@ dataClassification:
                             return
                         await asyncio.sleep(0.05)
 
+                if drain:
+                    await set_draining(True, active, queued)
+                    await probe()
                 released = time.perf_counter()
                 release.set()
                 if service:
@@ -320,6 +356,10 @@ dataClassification:
                 assert finished.keys() == accepted.keys()
                 await asyncio.sleep(0)
                 assert capacity.active == 0 and not capacity.slow_streams
+                if drain:
+                    await probe()
+                    await set_draining(False, 0, 0)
+                    assert capacity.rejected_draining == 2 * index
                 prior.clear()
                 prior.update(
                     {sid: owner for sid, (owner, _) in accepted.items()}
@@ -348,6 +388,7 @@ dataClassification:
                             peak=peak,
                             queued=queued,
                             delayMs=delay_ms,
+                            maintenanceProbes=2 if drain else 0,
                             peakRuns=capacity.peak,
                             classified=classified,
                             models=dict(models),
@@ -398,6 +439,11 @@ if __name__ == "__main__":
         action="store_true",
         help="設定輸入最低等級並驗證每次呼叫都改送核可模型",
     )
+    parser.add_argument(
+        "--drain",
+        action="store_true",
+        help="每批受理後暫停新回合，驗證清空再恢復受理",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--service",
@@ -429,5 +475,6 @@ if __name__ == "__main__":
                 args.expect_peak,
                 args.delay_ms,
                 args.rounds,
+                args.drain,
             )
         )

@@ -10,6 +10,8 @@ Python 版需要先安裝 MCP 套件：`pip install "mcp>=2"`。
 
 可參考專案的 `python/examples/external-agents.yaml` 及 `python/examples/agent_mcp.py`。部署和操作步驟見 `python/README.md` 的「接入外部 Agent」。
 
+<img src="/images/external-approval.png" alt="手機上的單次確認，顯示外部試算助手 calculator、對話尚未分級、傳送上限 public 和將送出的算式 327 + 456" width="390" height="844" loading="lazy">
+
 ## 設定
 
 ```yaml

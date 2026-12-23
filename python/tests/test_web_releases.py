@@ -7,6 +7,7 @@ import pytest
 
 from harness.web import accounts
 from harness.web import audit
+from harness.web import releases
 from tests import conftest
 from tests import test_web_accounts
 from tests.test_web_accounts import password_of
@@ -586,3 +587,36 @@ async def test_team_directory_project_pages_search_and_revocation(site):
         "teamLimit=",
     ):
         assert (await bob.api("GET", "/project?" + bad))[0] == 400
+
+
+async def test_team_directory_replaces_old_menu_index(site):
+    s = await site()
+    boss, alice, bob = await actors(s)
+    _, draft = await alice.api("POST", "/agents", LAWYER)
+    assert await submit(alice, draft) == 201
+    assert (
+        await decide(boss, (await queue(boss))[0], "approve", "everyone") == 200
+    )
+    before = await visible(bob)
+    # 已補齊 agent_name 但仍使用舊選單索引的資料庫。
+    with sqlite3.connect(s.root / accounts.DB_FILE) as db:
+        db.execute("DROP INDEX IF EXISTS releases_directory")
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS releases_menu "
+            "ON agent_releases(status, submitted DESC)"
+        )
+    db.close()
+    for _ in range(2):
+        releases.ReleaseStore(audit.AuditLog.for_project(s.root))
+        with sqlite3.connect(s.root / accounts.DB_FILE) as db:
+            names = {
+                r[1] for r in db.execute("PRAGMA index_list(agent_releases)")
+            }
+            assert "releases_menu" not in names
+            assert [
+                r[2]
+                for r in db.execute("PRAGMA index_info(releases_directory)")
+            ] == ["status", "submitted", "group_id", "agent_name"]
+        db.close()
+        status, page = await bob.api("GET", "/team-agents?q=" + LAWYER["name"])
+        assert status == 200 and page["agents"] == before and len(before) == 1

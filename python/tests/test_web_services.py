@@ -714,6 +714,7 @@ async def test_issuable_search_and_old_release_labels(site):
     )
     log = audit.AuditLog.for_project(s.root)
     with sqlite3.connect(log.path) as db:
+        db.execute("DROP INDEX IF EXISTS releases_directory")
         db.execute("ALTER TABLE agent_releases DROP COLUMN agent_name")
     db.close()
     releases.ReleaseStore(log)

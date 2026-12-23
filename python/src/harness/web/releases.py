@@ -44,8 +44,6 @@ CREATE INDEX IF NOT EXISTS releases_owner ON agent_releases(owner_id);
 CREATE INDEX IF NOT EXISTS releases_revision
     ON agent_releases(agent_id, revision);
 CREATE INDEX IF NOT EXISTS releases_status ON agent_releases(status);
-CREATE INDEX IF NOT EXISTS releases_menu
-    ON agent_releases(status, submitted DESC);
 """
 # 群組移除後立即失效。即使是管理者，執行也要屬於發布對象。
 _LIVE = """SELECT r.* FROM agent_releases r
@@ -173,6 +171,12 @@ class ReleaseStore:
                 SET agent_name=snapshot_name(snapshot)
                 WHERE status IN ('published','retired')
                 AND agent_name IS NULL""")
+            # 先補齊舊庫的 agent_name，讓成員翻頁時可從索引篩選群組與名稱。
+            # 舊索引有相同前綴，若保留，SQLite 可能仍回表讀取大量快照。
+            db.execute("""CREATE INDEX IF NOT EXISTS releases_directory
+                ON agent_releases(status, submitted DESC, group_id, agent_name)
+                """)
+            db.execute("DROP INDEX IF EXISTS releases_menu")
             if "tool_manifest" not in columns:
                 db.execute(
                     "ALTER TABLE agent_releases ADD COLUMN tool_manifest TEXT"

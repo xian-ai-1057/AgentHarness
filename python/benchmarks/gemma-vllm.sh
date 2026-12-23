@@ -17,21 +17,22 @@ esac
 : "${MODEL_DIR:?Set MODEL_DIR to a local Gemma 4 31B FP8 checkpoint}"
 [[ "$MODEL_DIR" == /* ]] || usage
 alias_name=gemma-4-31b-fp8
+port=${BENCH_PORT:-8000}
 ctx=${MAX_MODEL_LEN:-16384}
 input=${INPUT_LEN:-2048}
 output=${OUTPUT_LEN:-256}
 concurrency=${CONCURRENCY:-100}
 requests=${REQUESTS:-500}
-for n in "$ctx" "$input" "$output" "$concurrency" "$requests"; do
+for n in "$port" "$ctx" "$input" "$output" "$concurrency" "$requests"; do
   [[ $n =~ ^[1-9][0-9]{0,7}$ ]] || usage
 done
-((input + output < ctx && concurrency <= requests)) || usage
+((port <= 65535 && output > 1 && input + output < ctx && concurrency <= requests)) || usage
 export HF_HUB_OFFLINE=1
 case "$1" in
   serve)
     : "${GEMMA_TEMPLATE:?Set GEMMA_TEMPLATE to a local vLLM Gemma 4 Jinja template}"
     cmd=(vllm serve "$MODEL_DIR" --served-model-name "$alias_name"
-      --host 127.0.0.1 --port 8000 --data-parallel-size "$dp"
+      --host 127.0.0.1 --port "$port" --data-parallel-size "$dp"
       --tensor-parallel-size "$tp" --max-model-len "$ctx"
       --enable-auto-tool-choice --tool-call-parser gemma4
       --reasoning-parser gemma4 --chat-template "$GEMMA_TEMPLATE")
@@ -39,13 +40,13 @@ case "$1" in
   bench)
     results=${RESULT_DIR:-"$HOME/agent-harness-bench"}
     cmd=(vllm bench serve --backend openai-chat
-      --base-url http://127.0.0.1:8000 --endpoint /v1/chat/completions
+      --base-url "http://127.0.0.1:$port" --endpoint /v1/chat/completions
       --model "$MODEL_DIR" --served-model-name "$alias_name" --tokenizer "$MODEL_DIR"
-      --dataset-name random --random-input-len "$input" --random-output-len "$output"
+      --seed 0 --dataset-name random --random-range-ratio 0 --random-input-len "$input" --random-output-len "$output"
       --num-prompts "$requests" --max-concurrency "$concurrency" --request-rate inf
       --num-warmups 3 --ignore-eos --percentile-metrics ttft,tpot,e2el
-      --metric-percentiles 50,95,99 --save-result --result-dir "$results"
-      --metadata "topology=$2" "context=$ctx")
+      --metric-percentiles 50,95,99 --save-result
+      --metadata "topology=$2" "context=$ctx" "input_len=$input" "output_len=$output")
     ;;
   *) usage ;;
 esac
@@ -71,7 +72,12 @@ if [[ $1 == serve ]]; then
 else
   export OPENAI_API_KEY="$VLLM_API_KEY"
   mkdir -p "$results"
-  # 每一輪都寫新檔，避免同一秒重跑時覆蓋。
-  cmd+=(--result-filename "$2-${input}in-${output}out-c$concurrency-$(date +%Y%m%dT%H%M%S)-$$.json")
+  : "${MODEL_REVISION:?Set MODEL_REVISION to the pinned checkpoint revision}"
+  : "${GEMMA_TEMPLATE:?Set GEMMA_TEMPLATE to the same local template as serve}"
+  [[ -r "$GEMMA_TEMPLATE" ]] || { echo "Missing Gemma template" >&2; exit 1; }
+  # 保留每次執行，包括檢查未通過或未完成的紀錄。
+  dir=$(mktemp -d "$results/$2-${input}in-${output}out-c$concurrency-XXXXXXXX")
+  echo "Result: $dir"
+  exec python "$(dirname "$0")/vllm_run.py" "$dir" "$port" "${cmd[@]}"
 fi
 exec "${cmd[@]}"

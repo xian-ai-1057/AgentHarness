@@ -72,9 +72,38 @@ bash benchmarks/gemma-vllm.sh bench dp2
 
 ## 執行與判定
 
-在兩個終端機透過秘密管理服務注入同一個測試用 `VLLM_API_KEY`，設定核定的 `VLLM_VERSION`。將上述兩條命令分別加上 `--run`，等服務就緒再開始壓測。停止第一組，確認 GPU 釋放後換成 `tp2` 重跑。`bench` 的拓樸名稱只標記結果，實際拓樸須核對服務啟動紀錄。服務只綁定 loopback；API key 不能保護 vLLM 的所有管理端點，請勿將 8000 直接公開。容器部署須另設隔離網路與受控入口。
+在兩個終端機透過秘密管理服務注入同一個測試用 `VLLM_API_KEY`，設定核定的 `VLLM_VERSION`，在壓測端另設 `MODEL_REVISION` 為固定的權重版本識別碼。兩端使用相同的絕對模型路徑及模板。壓測環境需有 Python 3.11 以上、同版 vLLM 和 `prometheus-client`。將上述兩條命令分別加上 `--run`，等服務就緒再開始壓測。停止第一組，確認 GPU 釋放後換成 `tp2` 重跑。`bench` 會核對服務引擎數，仍須從啟動紀錄確認每個引擎實際使用的 GPU、TP 大小及載入的權重。服務只綁定 loopback；API key 不能保護 vLLM 的所有管理端點，請勿將 8000 直接公開。容器部署須另設隔離網路與受控入口。
 
 先用 2048 輸入、256 輸出與 16384 context 做合成基準。再以 `INPUT_LEN`、`OUTPUT_LEN` 及 `MAX_MODEL_LEN` 代入真實流量的 P50 與 P95 長度，預留 chat template 與工具定義空間。以 `CONCURRENCY` 依序測 1、10、25、50、100，`REQUESTS=500` 表示總請求數，並非同時推論 500 次。測試集、暖機與版本固定，每組至少三次並保留所有失敗。結果預設保存在家目錄下的 agent-harness-bench。比較完成率、TTFT、TPOT、端到端延遲、輸出 tokens/s、等待佇列、KV cache 使用與 preemption。出現 OOM、持續排隊、錯誤率或延遲超出已約定門檻時，降低併發並重測。
+
+### 收集與比較兩種拓樸
+
+只在獨占的測試站執行。預設使用 8000，換埠時兩端都設相同的 `BENCH_PORT`。每個版本及輸入輸出組合建立一個新的空目錄，兩種拓樸共用它。固定輸出至少兩個 token 才能量測 TPOT。先做小規模試跑，試跑資料另存。下例以每個級距 500 筆、三輪為例，確認資源足夠後才逐級加壓。
+
+```bash
+# 在 python/ 執行。先設定上面的環境變數，另開終端機啟動同一拓樸。
+export RESULT_DIR="$(mktemp -d "$HOME/gemma-ab-XXXXXXXX")"
+export REQUESTS=500 INPUT_LEN=2048 OUTPUT_LEN=256 MAX_MODEL_LEN=16384
+run_levels() (
+  set -eu
+  for c in 1 10 25 50 100; do
+    for round in 1 2 3; do
+      CONCURRENCY="$c" bash benchmarks/gemma-vllm.sh bench "$1" --run
+    done
+  done
+)
+run_levels dp2
+# DP2 測完後另行停機，核對 GPU 已釋放。等 TP2 服務就緒，再執行接下來兩行。
+run_levels tp2
+python benchmarks/vllm_report.py "$RESULT_DIR"
+```
+
+每輪會建立獨立子目錄。測試前檢查未帶金鑰無法存取模型、版本、模型代號與路徑、context、空閒狀態及引擎編號。使用 [vLLM 的 Prometheus 指標](https://docs.vllm.ai/en/stable/usage/metrics/) 核對 DP2 的 0、1 與 TP2 的 0。若核定版本不提供相同指標或欄位，應先核對該版定義。引擎數無法證明 TP 大小，單卡單引擎也可能顯示 0。revision 是操作者填寫的識別碼，模板摘要來自壓測端，兩者均須與部署紀錄核對。
+
+- `result.json` 保留 [vllm bench serve](https://docs.vllm.ai/en/stable/cli/bench/serve/) 原始結果。缺少必要欄位、有失敗請求、總輸出 token 數不符固定長度或無有效延遲時皆回非零。請核對 tokenizer、串流 usage 與模型停止條件，勿把短輸出視為吞吐改善。
+- `monitor.json` 記錄階段、通過與否、引擎計數差及觀測峰值。執行前、約每秒及退出後取樣，包含暖機與服務探測。短尖峰可能漏掉。執行、等待為同一次取樣的各引擎合計，KV 為各引擎觀測到的最高比例。完成數含不同結束原因，只用於交叉核對，正式成功數以原始結果為準。並行大於 1 時要求兩個副本都觀察到完成紀錄。計數器下降、監測失敗或退出時仍在排隊或執行，該輪驗證失敗。
+- 離線報告要求每個級距兩組各至少三輪、輪數相同、版本、模板、模型路徑、負載及輸入總量一致。若只做局部比較可指定 `--levels 50 100`。重複 ID、未完成目錄和失敗輪會阻止彙整。保留失敗資料，排除原因後在新批次重跑。資料夾含本機路徑與模型資訊，請留在受控環境。
+- `medianOfRuns` 是每輪統計值的中位數，`worstRunP99Ms` 是各輪 P99 中最慢的一輪。兩者都不同於所有請求合併後的 P99。報告列出各組觀測值，服務門檻與部署決策需另行確認。
 
 接入同主機的 Python Web 時設定 `HARNESS_BASE_URL=http://127.0.0.1:8000/v1`、`HARNESS_MODEL=gemma-4-31b-fp8`，以秘密管理服務注入 `HARNESS_API_KEY`。保留既有模型分級與帳號授權。用多帳號驗證一般串流、RAG、MCP 工具、需要核准與拒絕的動作，以及超載後復原。另驗證不帶憑證無法呼叫模型。合成隨機 token 測試無法證明工具或引用品質。若兩組都達到實際服務門檻，再依完成吞吐量及尾延遲選擇部署組態。同機雙卡仍有單主機故障風險。
 

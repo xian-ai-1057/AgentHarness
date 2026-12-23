@@ -1,8 +1,14 @@
 """sessions 模組的測試。"""
 
+import re
+
 import pytest
 
 from harness import sessions
+
+
+def test_preserves_full_uuid():
+    assert re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{32}", sessions.new_id())
 
 
 def test_create_writes_each_message_as_one_line(tmp_path):

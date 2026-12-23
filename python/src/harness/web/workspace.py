@@ -3279,13 +3279,6 @@ class Workspace:
             if slot.ready is not None:
                 state.activity = {"kind": "queued"}
                 state.queued_text = text
-                # 尚未進入 Agent Loop 也須能在重啟後辨識中斷。
-                if (
-                    state.session.path is not None
-                    and not state.session.path.exists()
-                ):
-                    state.session.path.parent.mkdir(parents=True, exist_ok=True)
-                    state.session.path.touch(exist_ok=False)
             self._save_meta(state)
             self._emit(
                 {
@@ -5460,14 +5453,27 @@ class Workspace:
         self, user: accounts_lib.User, agent: str, *, persist: bool = True
     ) -> _State:
         """建立已由 _check_run_allowed 驗證的對話。"""
-        if isinstance(user, services.ServiceUser):
-            sid = uuid.uuid4().hex
-            path = self._sessions_dir(user.id) / f"{sid}.jsonl"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch(exist_ok=False)
+        directory = self._sessions_dir(user.id)
+        directory.mkdir(parents=True, exist_ok=True)
+        # 事件依 session id 尋找擁有者，不得取代另一帳號已登記的狀態。
+        # 也不能沿用尚未載入的歷史檔，包含只有 meta 的舊對話。
+        for _ in range(4):
+            sid = (
+                uuid.uuid4().hex
+                if isinstance(user, services.ServiceUser)
+                else sessions_lib.new_id()
+            )
+            if sid in self._states or _meta_path(directory, sid).exists():
+                continue
+            path = directory / f"{sid}.jsonl"
+            try:
+                path.touch(exist_ok=False)
+            except FileExistsError:
+                continue
             session = sessions_lib.Session(sid, path)
+            break
         else:
-            session = sessions_lib.create(self._sessions_dir(user.id))
+            raise WebError(503, "無法分配新的對話識別碼，請稍後再試")
         state = self._track(session, agent, _now(), user.id)
         if persist:
             self._save_meta(state)

@@ -62,10 +62,10 @@ def new_id() -> str:
     """產生可依時間排序的 session 識別碼。
 
     Returns:
-        形如 20260101-120000-ab12cd 的字串。
+        本機日期與時間，後接完整 UUID 的 32 個十六進位字元。
     """
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    return f"{stamp}-{uuid.uuid4().hex[:6]}"
+    return f"{stamp}-{uuid.uuid4().hex}"
 
 
 def create(directory: pathlib.Path) -> Session:

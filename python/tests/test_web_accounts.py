@@ -2388,3 +2388,39 @@ class TestRunCapacity:
         await alice.wait_for("project")
         await bob.wait_for("project")
         assert not any(e["type"] == "categories" for e in bob.events)
+
+
+async def test_session_id_collision_preserves_owner_and_history(
+    site, monkeypatch
+):
+    from harness import sessions
+
+    s = await site(
+        [conftest.text_response("first"), conftest.text_response("second")]
+    )
+    alice = await s.login("alice", password_of("alice"))
+    bob = await s.login("bob", password_of("bob"))
+    ws = s.client.server.app[server_lib._WORKSPACE]
+    # 控制產生器，涵蓋舊格式、已載入的其他帳號，以及僅存在磁碟的紀錄。
+    first_id = "20260101-120000-aaaaaa"
+    disk_id = "20260101-120000-bbbbbb"
+    fresh_id = "20260101-120000-" + "c" * 32
+    directory = ws._sessions_dir(user_id(s.root, "bob"))
+    directory.mkdir(parents=True, exist_ok=True)
+    old = directory / f"{disk_id}.jsonl"
+    old.write_text('{"role":"user","content":"earlier"}\n')
+    ids = iter([first_id, first_id, disk_id, fresh_id])
+    monkeypatch.setattr(sessions, "new_id", lambda: next(ids))
+    _, first = await alice.api("POST", "/sessions", {"text": "a"})
+    await alice.wait_idle(first["id"])
+    _, second = await bob.api("POST", "/sessions", {"text": "b"})
+    assert second["id"] == fresh_id
+    await bob.wait_idle(fresh_id)
+    assert (await alice.api("GET", "/sessions/" + first_id))[0] == 200
+    assert (await bob.api("GET", "/sessions/" + first_id))[0] == 404
+    assert sessions.load(directory, disk_id).messages == [
+        {"role": "user", "content": "earlier"}
+    ]
+    monkeypatch.setattr(sessions, "new_id", lambda: first_id)
+    assert (await bob.api("POST", "/sessions", {"text": "c"}))[0] == 503
+    assert len(s.model.requests) == 2

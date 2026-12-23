@@ -174,6 +174,7 @@ _CUSTOM_TITLE_LIMIT = 100
 _BULK_LIMIT = 500
 # 帳號模式僅常駐最近使用的閒置全文，執行中與排隊中的回合另計。
 _IDLE_HISTORY_LIMIT = 128
+_SCAN_BATCH = 4
 _SEARCH_LIMIT = 30
 _RECENT_LIMIT = 20
 _SNIPPET_LENGTH = 60
@@ -2403,6 +2404,9 @@ class Workspace:
         """這個人所有的對話，最近有動靜的排前面。"""
         for session_id in sessions_lib.list_ids(self._sessions_dir(user.id)):
             self._find(user.id, session_id)
+        return self._loaded_states(user)
+
+    def _loaded_states(self, user: accounts_lib.User) -> list[_State]:
         own = [s for s in self._states.values() if s.owner == user.id]
         return sorted(own, key=lambda state: -state.updated_at)
 
@@ -2916,6 +2920,34 @@ class Workspace:
         self._send(state, {"type": "session", "summary": summary})
         return summary
 
+    async def browse_sessions(
+        self, user: accounts_lib.User, query: str | None = None
+    ) -> list[dict[str, Any]]:
+        """網頁歷史清單或搜尋。分段讀取，避免多人的長紀錄卡住回覆串流。
+
+        query 為 None 時回完整清單，空字串取最近 20 筆，其他文字依
+        標題與使用者及 agent 的訊息比對，最多 30 筆。
+        """
+        for index, sid in enumerate(
+            sessions_lib.list_ids(self._sessions_dir(user.id)), start=1
+        ):
+            self._find(user.id, sid)
+            if index % _SCAN_BATCH == 0:
+                await asyncio.sleep(0)
+        states = self._loaded_states(user)
+        if query is None:
+            return [self._summary(state) for state in states]
+        results = []
+        for batch in self._search_batches(states, query):
+            results.extend(batch)
+            await asyncio.sleep(0)
+        # 交還事件迴圈後，其他分頁可能剛好刪除了先前命中的對話。
+        return [
+            row
+            for state, row in results
+            if self._states.get(row["id"]) is state
+        ]
+
     def search(
         self, user: accounts_lib.User, query: str
     ) -> list[dict[str, Any]]:
@@ -2933,26 +2965,44 @@ class Workspace:
             命中訊息內容時附上含關鍵字的一小段文字。
         """
         states = self._own_states(user)
+        return [
+            row
+            for batch in self._search_batches(states, query)
+            for _, row in batch
+        ]
+
+    def _search_batches(
+        self, states: list[_State], query: str
+    ) -> Iterator[list[tuple[_State, dict[str, Any]]]]:
+        """每掃描一小批即交回控制權，即使都未命中。"""
         query = query.strip()
         if not query:
-            return [_search_result(s, self._title(s)) for s in states][
-                :_RECENT_LIMIT
+            yield [
+                (s, _search_result(s, self._title(s)))
+                for s in states[:_RECENT_LIMIT]
             ]
+            return
         pattern = re.compile(re.escape(query), re.IGNORECASE)
-        results = []
-        for state in states:
-            title = self._title(state)
-            # 搜尋逐筆讀取，避免把整個帳號的對話重新塞回快取。
-            history = state.history
-            if isinstance(history, _StoredHistory):
-                history = history.read()
-            snippet = _find_snippet(history.messages, pattern)
-            if snippet is None and not pattern.search(title):
-                continue
-            results.append(_search_result(state, title, snippet))
-            if len(results) >= _SEARCH_LIMIT:
-                break
-        return results
+        found = 0
+        for start in range(0, len(states), _SCAN_BATCH):
+            batch = []
+            for state in states[start : start + _SCAN_BATCH]:
+                if self._states.get(state.history.id) is not state:
+                    continue
+                title = self._title(state)
+                # 搜尋逐筆讀取，避免把整個帳號的對話重新塞回快取。
+                history = state.history
+                if isinstance(history, _StoredHistory):
+                    history = history.read()
+                snippet = _find_snippet(history.messages, pattern)
+                if snippet is None and not pattern.search(title):
+                    continue
+                batch.append((state, _search_result(state, title, snippet)))
+                found += 1
+                if found >= _SEARCH_LIMIT:
+                    yield batch
+                    return
+            yield batch
 
     def set_options(
         self, user: accounts_lib.User, session_id: str, changes: dict[str, Any]

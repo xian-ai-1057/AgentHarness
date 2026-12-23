@@ -1,5 +1,7 @@
 """帳號模式的閒置對話全文快取。"""
 
+import asyncio
+
 import pytest
 
 from harness import sessions
@@ -147,3 +149,69 @@ async def test_history_keeps_unsaved_messages(site, monkeypatch):
             history.append({"role": "user", "content": "unsaved"})
     await run(alice, "other")
     assert ws._states[sid].session.messages[-1]["content"] == "unsaved"
+
+
+async def test_batched_search_skips_deleted_matches(site, monkeypatch):
+    s = await site()
+    _, alice, _ = await releases.actors(s)
+    ws = s.client.server.app[server._WORKSPACE]
+    user = test_web_accounts.store_of(s.root).find_user("alice")
+    for _ in range(7):
+        session = sessions.create(ws._sessions_dir(user.id))
+        session.append({"role": "user", "content": "match"})
+    before = ws.search(user, "match")
+    assert len(before) == 7
+    assert (await alice.api("GET", "/sessions/search?q=match"))[1] == before
+    first = before[0]["id"]
+    last = before[-1]["id"]
+    batches = ws._search_batches
+
+    def scan(states, query):
+        iterator = batches(states, query)
+        initial = next(iterator)
+        loop = asyncio.get_running_loop()
+        loop.call_soon(ws.delete, user, first)
+        loop.call_soon(ws.delete, user, last)
+        yield initial
+        assert first not in ws._states and last not in ws._states
+        yield from iterator
+
+    monkeypatch.setattr(ws, "_search_batches", scan)
+    status, found = await alice.api("GET", "/sessions/search?q=match")
+    assert status == 200 and found == before[1:-1]
+
+
+async def test_browse_limits_scans_and_rechecks_login(site, monkeypatch):
+    s = await site([conftest.text_response("private")])
+    _, alice, _ = await releases.actors(s)
+    await run(alice, "secret")
+    ws = s.client.server.app[server._WORKSPACE]
+    browse = ws.browse_sessions
+    gate = asyncio.Event()
+    entered = 0
+    active = peak = 0
+
+    async def slow(*args):
+        nonlocal entered, active, peak
+        entered += 1
+        active += 1
+        peak = max(peak, active)
+        try:
+            await gate.wait()
+            return await browse(*args)
+        finally:
+            active -= 1
+
+    monkeypatch.setattr(ws, "browse_sessions", slow)
+    async with asyncio.timeout(5):
+        pending = [
+            asyncio.create_task(alice.api("GET", path))
+            for path in ["/sessions", "/sessions/search?q=private"] * 4
+        ]
+        while entered < 4:
+            await asyncio.sleep(0.01)
+        assert (await alice.api("POST", "/auth/logout", {}))[0] == 200
+        gate.set()
+        for status, result in await asyncio.gather(*pending):
+            assert status == 401 and "private" not in str(result)
+    assert peak == 4

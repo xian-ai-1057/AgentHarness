@@ -489,9 +489,33 @@ def _session_routes(routes: web.RouteTableDef) -> None:
         info["features"]["officePdf"] = request.app[_OFFICE].available
         return _json(info)
 
+    # 限制同時掃描歷史的請求，讓其他對話與 SSE 能在批次間執行。
+    scans = asyncio.Semaphore(4)
+
+    async def browse(
+        request: web.Request, query: str | None = None
+    ) -> web.Response:
+        user = _user(request)
+        ws = _ws(request)
+        async with scans:
+            results = await ws.browse_sessions(user, query)
+            if ws.auth_mode == "accounts":
+                current = request.app[_ACCOUNTS].resolve_login(
+                    request.cookies.get(COOKIE)
+                )
+                if (
+                    not current
+                    or current.id != user.id
+                    or current.role != user.role
+                ):
+                    raise workspace_lib.WebError(
+                        401, "登入或權限已變更，請重新登入"
+                    )
+            return _json(results)
+
     @routes.get("/api/sessions")
     async def list_sessions(request: web.Request) -> web.Response:
-        return _json(_ws(request).list_sessions(_user(request)))
+        return await browse(request)
 
     @routes.post("/api/sessions")
     async def create_session(request: web.Request) -> web.Response:
@@ -559,7 +583,7 @@ def _session_routes(routes: web.RouteTableDef) -> None:
     @routes.get("/api/sessions/search")
     async def search_sessions(request: web.Request) -> web.Response:
         query = request.query.get("q", "")
-        return _json(_ws(request).search(_user(request), query))
+        return await browse(request, query)
 
     @routes.get(f"/api/sessions/{session_id}")
     async def get_session(request: web.Request) -> web.Response:

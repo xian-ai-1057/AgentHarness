@@ -148,6 +148,7 @@ async def request(client, stream, agent, index, timeout):
             sid = data["id"]
             if stream is not None:
                 output = ""
+                last = None
                 while line := await stream.content.readline():
                     if not line.startswith(b"data: "):
                         continue
@@ -164,10 +165,13 @@ async def request(client, stream, agent, index, timeout):
                         result["status"] = "unexpected_session"
                         return result
                     if kind == "text_delta":
-                        if event["text"] and "first" not in result:
-                            result["first"] = time.perf_counter() - started
+                        if event["text"]:
+                            last = time.perf_counter() - started
+                            result.setdefault("first", last)
                         output += event["text"]
                     elif kind == "run_end":
+                        if last is not None:
+                            result["last"] = last
                         break
                     else:
                         result["status"] = kind
@@ -200,6 +204,59 @@ async def request(client, stream, agent, index, timeout):
     return result
 
 
+async def verify_capacity(report, snapshot, probes, agent, args):
+    """保留原批次的容量快照。探測另計，不能補足峰值或掩蓋失敗。"""
+    start = time.perf_counter()
+    recovery = {"status": "timeout", "probes": {}}
+    if args.recovery_timeout:
+        report["recovery"] = recovery
+
+    def elapsed():
+        return round(1000 * (time.perf_counter() - start), 1)
+
+    async def wait_idle(state):
+        while state["active"] or state.get("queued", 0):
+            await asyncio.sleep(0.1)
+            state = await snapshot()
+
+    try:
+        async with asyncio.timeout(args.recovery_timeout or 10):
+            state = report["capacity"] = await snapshot()
+            peak_ok = state["peak"] >= args.min_peak
+            if not args.recovery_timeout:
+                return peak_ok
+            await wait_idle(state)
+            recovery["idleAfterMs"] = elapsed()
+            # 逐一測試，以免容量只有 1 時，探測本身造成拒絕。
+            correct = True
+            for index, (client, stream) in enumerate(
+                probes, args.web + args.api
+            ):
+                row = await request(client, stream, agent, index, args.timeout)
+                recovery["probes"][row["channel"]] = {
+                    "status": row["status"],
+                    "http": row.get("http"),
+                    "endMs": round(1000 * row["end"], 1)
+                    if "end" in row
+                    else None,
+                }
+                correct = correct and row["status"] == "correct"
+                await wait_idle(await snapshot())
+            recovery["status"] = "verified" if correct else "failed"
+            return correct and peak_ok
+    except TimeoutError:
+        if "capacity" not in report:
+            report["capacityError"] = "timeout"
+    except (aiohttp.ClientError, KeyError, ValueError):
+        recovery["status"] = "protocol_error"
+        if "capacity" not in report:
+            report["capacityError"] = "protocol_error"
+    finally:
+        if args.recovery_timeout:
+            recovery["elapsedMs"] = elapsed()
+    return False
+
+
 async def run(args, root):
     store = accounts.AccountStore.for_project(root)
 
@@ -210,6 +267,7 @@ async def run(args, root):
     admin = login("admin", "admin")
     author = login("author")
     people = [login(f"member{i}") for i in range(args.web)]
+    probe_user = login("probe") if args.recovery_timeout and people else None
     async with (
         launch(root, args.model, args.port) as url,
         AsyncExitStack() as stack,
@@ -249,7 +307,15 @@ async def run(args, root):
                 await response.read()
             return client, stream
 
+        async def snapshot():
+            async with http.get(
+                url + "/api/admin/capacity", headers=admin
+            ) as response:
+                response.raise_for_status()
+                return await response.json()
+
         clients = []
+        probes = []
         async with asyncio.timeout(120):
             for group, web in ((people, True), ([key] * args.api, False)):
                 for i in range(0, len(group), 25):
@@ -258,6 +324,10 @@ async def run(args, root):
                             *(prepare(h, web) for h in group[i : i + 25])
                         )
                     )
+            if probe_user:
+                probes.append(await prepare(probe_user, True))
+            if args.recovery_timeout and args.api:
+                probes.append(await prepare(key, False))
         start = time.perf_counter()
         rows = await asyncio.gather(
             *(
@@ -265,16 +335,18 @@ async def run(args, root):
                 for i, (c, s) in enumerate(clients)
             )
         )
+        duration = time.perf_counter() - start
+        correct = sum(r["status"] == "correct" for r in rows)
         report = {
             "model": args.model,
             "timeoutSeconds": args.timeout,
-            "seconds": round(time.perf_counter() - start, 3),
+            "minPeak": args.min_peak,
+            "recoveryTimeoutSeconds": args.recovery_timeout,
+            "seconds": round(duration, 3),
+            "correctPerSecond": round(correct / duration, 3),
         }
-        async with http.get(
-            url + "/api/admin/capacity", headers=admin
-        ) as response:
-            response.raise_for_status()
-            report["capacity"] = await response.json()
+        verified = await verify_capacity(report, snapshot, probes, agent, args)
+        report["passed"] = verified and correct == len(rows)
         for kind in ("web", "api"):
             group = [r for r in rows if r["channel"] == kind]
             if group:
@@ -284,11 +356,11 @@ async def run(args, root):
                     results=Counter(r["status"] for r in group),
                     **{
                         k + "Ms": percentiles([r[k] for r in group if k in r])
-                        for k in ("admission", "first", "end")
+                        for k in ("admission", "first", "last", "end")
                     },
                 )
         print(json.dumps(report, ensure_ascii=False))
-        return all(r["status"] == "correct" for r in rows)
+        return report["passed"]
 
 
 if __name__ == "__main__":
@@ -298,6 +370,15 @@ if __name__ == "__main__":
     parser.add_argument("--web", type=int, default=1)
     parser.add_argument("--api", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument(
+        "--min-peak", type=int, default=0, help="最低同時執行回合數"
+    )
+    parser.add_argument(
+        "--recovery-timeout",
+        type=int,
+        default=0,
+        help="批次後等待清空及各入口重新回答的總秒數，0 表示不測",
+    )
     parser.add_argument("--run", action="store_true")
     args = parser.parse_args()
     if (
@@ -307,6 +388,11 @@ if __name__ == "__main__":
         or args.timeout <= 0
     ):
         parser.error("總請求數限 1 至 500，請檢查 port 及 timeout")
+    if (
+        not 0 <= args.min_peak <= args.web + args.api
+        or args.recovery_timeout < 0
+    ):
+        parser.error("最低峰值不可超過總請求數，峰值與恢復時間不可為負")
     if not re.fullmatch(r"[a-zA-Z0-9._/-]{1,128}", args.model):
         parser.error("請指定本機模型代號")
     if not args.run:

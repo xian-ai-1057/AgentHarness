@@ -234,7 +234,7 @@ _LOCAL_NO_ACCOUNTS = (
 _WORKSPACE = web.AppKey("workspace", workspace_lib.Workspace)
 _ACCOUNTS = web.AppKey("accounts", accounts_lib.AccountStore)
 _THROTTLE = web.AppKey("throttle", accounts_lib.LoginThrottle)
-_STREAMS = web.AppKey("streams", set)
+_STREAMS = web.AppKey("streams", dict)
 _LOGINS = web.AppKey("logins", asyncio.Semaphore)
 _PROXIES = web.AppKey("proxies", tuple)
 _LOCAL_KEY = web.AppKey("local_key", object)
@@ -431,7 +431,7 @@ def create_app(
     app[_WORKSPACE] = workspace
     app[_ACCOUNTS] = store
     app[_THROTTLE] = accounts_lib.LoginThrottle()
-    app[_STREAMS] = set()
+    app[_STREAMS] = {}
     app[_LOGINS] = asyncio.Semaphore(LOGIN_CONCURRENCY)
     app[_PROXIES] = proxies
     app[_LOCAL_KEY] = local_key if mode == "local" else None
@@ -2929,7 +2929,8 @@ async def _stream_events(request: web.Request) -> web.StreamResponse:
         if queue.full():
             # 慢連線斷開後，前端透過 hello 重新讀取摘要和訊息。
             unsubscribe()
-            workspace.capacity.slow_streams += 1
+            if event is not None:
+                workspace.capacity.slow_streams += 1
             while not queue.empty():
                 queue.get_nowait()
             queue.put_nowait(None)
@@ -2937,7 +2938,7 @@ async def _stream_events(request: web.Request) -> web.StreamResponse:
         queue.put_nowait(event)
 
     unsubscribe = workspace.subscribe(user, deliver)
-    request.app[_STREAMS].add(response)
+    request.app[_STREAMS][response] = deliver
     try:
         queue.put_nowait({"type": "hello"})
         loop = asyncio.get_running_loop()
@@ -2963,7 +2964,7 @@ async def _stream_events(request: web.Request) -> web.StreamResponse:
         pass
     finally:
         unsubscribe()
-        request.app[_STREAMS].discard(response)
+        request.app[_STREAMS].pop(response, None)
     return response
 
 
@@ -3004,5 +3005,7 @@ async def _on_startup(app: web.Application) -> None:
 
 async def _on_shutdown(app: web.Application) -> None:
     await app[_WORKSPACE].close()
-    for response in list(app[_STREAMS]):
+    # force_close 只關閉 HTTP keep-alive，仍須喚醒等待事件的 SSE。
+    for response, deliver in app[_STREAMS].items():
         response.force_close()
+        deliver(None)

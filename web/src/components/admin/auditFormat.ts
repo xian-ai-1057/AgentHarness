@@ -134,6 +134,7 @@ export function describeDetail(entry: AuditEntry): string {
         `版本 ${detail.release}`,
         `${detail.days} 天`,
         detail.canCancel ? "可取消" : "僅執行與查詢",
+        detail.requireSubject ? "依使用者隔離" : "應用共用",
       ].join(" · ");
     case "mcp.dispatch":
       return [detail.tool, detail.session].filter(Boolean).join(" · ");
@@ -141,6 +142,8 @@ export function describeDetail(entry: AuditEntry): string {
     case "service.cancel":
       return [
         detail?.agent,
+        /^svc_[a-f0-9]{32}\.[a-f0-9]{64}$/.test(entry.actor.id) &&
+          `使用者摘要尾碼 ${entry.actor.id.slice(-10)}`,
         detail?.keyVersion && `金鑰版本 ${detail.keyVersion}`,
       ]
         .filter(Boolean)

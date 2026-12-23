@@ -370,6 +370,7 @@ export interface ServerFeatures {
    */
   userAgents?: boolean;
   teamAgents?: boolean;
+  serviceSubjects?: boolean;
   /**
    * 管理者掛載的 MCP 伺服器（Python 版）：管理平台的「MCP」頁可以新增
    * 遠端 MCP 伺服器，工具和其他工具組一樣依存取群組開放（見 McpServerInfo）。
@@ -1359,6 +1360,7 @@ export interface ServiceApp {
   name: string;
   releaseId: string;
   canCancel: boolean;
+  requireSubject?: boolean;
   expiresAt: number;
   status: "active" | "expired" | "inactive" | "revoked";
 }

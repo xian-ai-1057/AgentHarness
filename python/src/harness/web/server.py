@@ -1520,7 +1520,7 @@ def _service_routes(routes: web.RouteTableDef) -> None:
             await ws.refresh_model_access(user)
         # 讀取內容及模型清單期間可能撤權。從這裡到寫入去重紀錄不可 await，
         # 確保同程序內第二個請求和背景任務都只能在交易結束後執行。
-        if not store.active(user.id, user.key_version):
+        if not store.active(services.principal_id(user.id), user.key_version):
             raise workspace_lib.WebError(401, "應用授權已失效。")
         with _account_errors():
             sid = store.previous(user, key, text)
@@ -2869,11 +2869,15 @@ def _auth_middleware(mode: str, store: accounts_lib.AccountStore):
             "service-cancel",
         ):
             tokens = request.headers.getall("Authorization", [])
-            app_user = (
-                _service_store(request).authenticate(tokens[0])
-                if len(tokens) == 1 and COOKIE not in request.cookies
-                else None
-            )
+            app_user = None
+            if len(tokens) == 1 and COOKIE not in request.cookies:
+                subjects = tuple(
+                    request.headers.getall("X-Harness-Subject", [])
+                )
+                with _account_errors():
+                    app_user = _service_store(request).authenticate(
+                        tokens[0], subjects
+                    )
             if app_user is None:
                 raise workspace_lib.WebError(401, "需要有效的應用金鑰。")
             request[_USER] = app_user

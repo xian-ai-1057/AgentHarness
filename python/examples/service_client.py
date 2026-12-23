@@ -3,12 +3,20 @@
 import argparse
 import asyncio
 import os
+import re
 from urllib.parse import urlsplit
 
 import aiohttp
 
 
-async def run(base: str, token: str, text: str, request_id: str) -> str:
+async def run(
+    base: str,
+    token: str,
+    text: str,
+    request_id: str,
+    *,
+    subject: str | None = None,
+) -> str:
     origin = urlsplit(base)
     if not origin.hostname or not (
         origin.scheme == "https"
@@ -20,6 +28,11 @@ async def run(base: str, token: str, text: str, request_id: str) -> str:
         raise ValueError("請使用 HTTPS 或本機測試網址。")
     url = base.rstrip("/") + "/api/v1/runs"
     headers = {"Authorization": "Bearer " + token}
+    isolated = re.fullmatch(r"ah_user_[A-Za-z0-9_-]{43}", token)
+    if isolated or subject is not None:
+        if not isolated or not re.fullmatch("[a-f0-9]{32}", subject or ""):
+            raise ValueError("請核對應用金鑰與使用者代號。")
+        headers["X-Harness-Subject"] = subject
     async with (
         asyncio.timeout(120),
         aiohttp.ClientSession(headers=headers) as client,
@@ -69,6 +82,7 @@ if __name__ == "__main__":
                 os.environ["AGENT_SERVICE_TOKEN"],
                 args.text,
                 args.request_id,
+                subject=os.environ.get("AGENT_SERVICE_SUBJECT"),
             )
         )
     )

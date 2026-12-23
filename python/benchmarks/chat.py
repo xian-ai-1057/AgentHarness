@@ -24,7 +24,7 @@ def p95(values):
     return round(1000 * sorted(values)[math.ceil(len(values) * 0.95) - 1], 1)
 
 
-async def publish(site, http, store, author):
+async def publish(site, http, store, author, *, app=False):
     """用真實 HTTP 路由建立、送審與發布，準備時間不列入受理延遲。"""
     admin = store.find_user("admin")
     reviewer = {"Cookie": f"{server.COOKIE}={store.create_login(admin.id)}"}
@@ -59,13 +59,26 @@ async def publish(site, http, store, author):
             "groupId": "everyone",
         },
     )
+    if app:
+        [published] = (await call(reviewer, "admin/releases"))["releases"]
+        issued = await call(
+            reviewer,
+            "admin/apps",
+            {
+                "name": "benchmark",
+                "days": 1,
+                "releaseId": item["id"],
+                "revision": published["publication"],
+            },
+        )
+        return {"Authorization": "Bearer " + issued["token"]}
     [team] = [
         a for a in (await call(author, "project"))["agents"] if a.get("team")
     ]
     return team["name"]
 
 
-async def run(root, users, requests, expected, team=False):
+async def run(root, users, requests, expected, team=False, service=False):
     (root / "agents").mkdir()
     (root / "harness.yaml").write_text("name: load\ndefaultAgent: main\n")
     (root / "agents/main.md").write_text(
@@ -77,7 +90,7 @@ async def run(root, users, requests, expected, team=False):
 
     async def model(model, messages, tools, params):
         nonlocal entered, active, peak
-        if team:
+        if team or service:
             assert "Team benchmark marker" in messages[0]["content"]
         entered += 1
         active += 1
@@ -118,12 +131,15 @@ async def run(root, users, requests, expected, team=False):
             asyncio.timeout(90),
         ):
             agent = (
-                await publish(site, http, store, headers[0]) if team else None
+                await publish(site, http, store, headers[0], app=service)
+                if team or service
+                else None
             )
             streams = await asyncio.gather(
                 *(
                     http.get(site.make_url("/api/events"), headers=h)
                     for h in headers
+                    if not service
                 )
             )
             for stream in streams:
@@ -133,14 +149,17 @@ async def run(root, users, requests, expected, team=False):
             # 干擾應用層測量。計時涵蓋同時送出的所有 POST，不含登入。
             senders = [
                 await stack.enter_async_context(
-                    aiohttp.ClientSession(headers=headers[i % users])
+                    aiohttp.ClientSession(
+                        headers=agent if service else headers[i % users]
+                    )
                 )
                 for i in range(requests)
             ]
 
             async def warm(client):
-                async with client.get(site.make_url("/api/auth/me")) as reply:
-                    reply.raise_for_status()
+                path = "/api/v1/runs/" + "0" * 32 if service else "/api/auth/me"
+                async with client.get(site.make_url(path)) as reply:
+                    assert reply.status == (404 if service else 200)
                     await reply.read()
 
             for i in range(0, requests, 50):
@@ -155,13 +174,16 @@ async def run(root, users, requests, expected, team=False):
                 owner = i % users
                 text = f"request-{i:05}"
                 async with senders[i].post(
-                    site.make_url("/api/sessions"),
+                    site.make_url(
+                        "/api/v1/runs" if service else "/api/sessions"
+                    ),
+                    headers={"Idempotency-Key": text} if service else {},
                     json={"text": text, **({"agent": agent} if team else {})},
                 ) as response:
                     body = await response.json()
                     latency.append(time.perf_counter() - started)
                     statuses[response.status] += 1
-                    if response.status == 201:
+                    if response.status == (202 if service else 201):
                         if team:
                             assert body["agent"] == agent
                         accepted[body["id"]] = (owner, text)
@@ -171,7 +193,7 @@ async def run(root, users, requests, expected, team=False):
             await asyncio.gather(*(send(i) for i in range(requests)))
             if expected is not None and len(accepted) != expected:
                 raise RuntimeError(f"預期受理 {expected}，實際 {statuses}")
-            assert len(accepted) == statuses[201]
+            assert len(accepted) == statuses[202 if service else 201]
             while entered < len(accepted):
                 await asyncio.sleep(0.01)
             assert entered == len(accepted) and active == entered and active > 0
@@ -204,23 +226,56 @@ async def run(root, users, requests, expected, team=False):
                         finished[sid] = time.perf_counter() - released
                         remaining -= 1
 
+            async def poll(client, sid, text):
+                while True:
+                    async with client.get(
+                        site.make_url("/api/v1/runs/" + sid)
+                    ) as reply:
+                        reply.raise_for_status()
+                        body = await reply.json()
+                    if body["status"] != "running":
+                        assert body == {
+                            "status": "done",
+                            "id": sid,
+                            "output": text,
+                        }
+                        finished[sid] = time.perf_counter() - released
+                        return
+                    await asyncio.sleep(0.05)
+
             released = time.perf_counter()
             release.set()
-            await asyncio.gather(
-                *(receive(i, s) for i, s in enumerate(streams))
-            )
+            if service:
+                await asyncio.gather(
+                    *(
+                        poll(c, sid, text)
+                        for c, (sid, (_, text)) in zip(
+                            senders, accepted.items(), strict=False
+                        )
+                    )
+                )
+            else:
+                await asyncio.gather(
+                    *(receive(i, s) for i, s in enumerate(streams))
+                )
             assert finished.keys() == accepted.keys()
             print(
                 json.dumps(
                     dict(
-                        agent="team" if team else "main",
+                        agent="service"
+                        if service
+                        else "team"
+                        if team
+                        else "main",
                         users=users,
                         requests=requests,
                         status=dict(statuses),
                         peak=peak,
                         completed=len(finished),
                         admissionP95Ms=p95(latency),
-                        afterReleaseFirstP95Ms=p95(first.values()),
+                        afterReleaseFirstP95Ms=p95(first.values())
+                        if first
+                        else None,
                         afterReleaseEndP95Ms=p95(finished.values()),
                     ),
                     sort_keys=True,
@@ -237,10 +292,18 @@ if __name__ == "__main__":
     parser.add_argument("--users", type=int, default=100)
     parser.add_argument("--requests", type=int, default=100)
     parser.add_argument("--expect-accepted", type=int)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--service",
+        action="store_true",
+        help="單一應用呼叫團隊 Agent，透過 GET 取得結果",
+    )
+    mode.add_argument(
         "--team", action="store_true", help="以審核發布的團隊 Agent 測量"
     )
     args = parser.parse_args()
+    if args.service:
+        args.users = 1
     if not 1 <= args.users <= args.requests:
         parser.error("需要 1 <= users <= requests")
     with tempfile.TemporaryDirectory() as temp:
@@ -251,5 +314,6 @@ if __name__ == "__main__":
                 args.requests,
                 args.expect_accepted,
                 args.team,
+                args.service,
             )
         )

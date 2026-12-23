@@ -10,6 +10,7 @@ import { refreshProject } from "../../store.ts";
 import { ConfirmDialog } from "../shell/Dialog.tsx";
 import { showToast } from "../shell/toast.tsx";
 import { formatTime } from "./auditFormat.ts";
+import { ServiceApps } from "./ServiceApps.tsx";
 
 const labels = {
   approve: "核准發布",
@@ -27,7 +28,7 @@ const statuses = {
 export function TeamReleases({ userId }: { userId?: string }) {
   const [data, setData] = useState<ReviewQueue>();
   const [error, setError] = useState("");
-  const [tab, setTab] = useState<"pending" | "published" | "history">(
+  const [tab, setTab] = useState<"pending" | "published" | "history" | "apps">(
     "pending",
   );
   const load = useCallback(async () => {
@@ -60,7 +61,7 @@ export function TeamReleases({ userId }: { userId?: string }) {
         </button>
       </div>
       <div className="agent-card-actions">
-        {(["pending", "published", "history"] as const).map((t) => (
+        {(["pending", "published", "history", "apps"] as const).map((t) => (
           <button
             key={t}
             type="button"
@@ -68,7 +69,11 @@ export function TeamReleases({ userId }: { userId?: string }) {
             className={`btn btn-sm ${tab === t ? "btn-accent" : "btn-outline"}`}
             onClick={() => setTab(t)}
           >
-            {t === "history" ? "歷史版本" : statuses[t]}
+            {t === "apps"
+              ? "應用金鑰"
+              : t === "history"
+                ? "歷史版本"
+                : statuses[t]}
           </button>
         ))}
       </div>
@@ -77,7 +82,9 @@ export function TeamReleases({ userId }: { userId?: string }) {
           {error}
         </p>
       )}
+      {data && tab === "apps" && <ServiceApps queue={data} />}
       {data &&
+        tab !== "apps" &&
         rows &&
         (rows.length ? (
           <ul className="member-list">
@@ -199,8 +206,8 @@ function ReviewRow({
             {action === "reject"
               ? "此版本將結束審核，作者可重新送審。"
               : action === "retire"
-                ? "執行中的對話將停止，舊對話只供查閱。"
-                : `發布給「${groups[group]}」。${active ? `將取代 v${active.version} 並停止該版執行中的對話。` : ""}`}
+                ? "執行中的對話將停止，舊對話只供查閱。相關應用金鑰將永久失效。"
+                : `發布給「${groups[group]}」。${active ? `將取代 v${active.version} 並停止該版執行中的對話，舊版金鑰將永久失效。` : ""}`}
           </ConfirmDialog>,
           document.body,
         )}

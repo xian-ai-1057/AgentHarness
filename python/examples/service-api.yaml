@@ -1,0 +1,116 @@
+openapi: 3.1.0
+info:
+  title: Agent Harness 應用 API
+  version: 1.0.0
+security:
+  - application: []
+paths:
+  /api/v1/runs:
+    post:
+      operationId: createRun
+      summary: 執行金鑰綁定的團隊版本
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9_.:-]{1,128}$"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              additionalProperties: false
+              properties:
+                text: { type: string, pattern: '\S' }
+      responses:
+        "202":
+          description: 已受理
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Run" }
+        "200": { $ref: "#/components/responses/Result" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Overloaded" }
+        "503": { $ref: "#/components/responses/Overloaded" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/runs/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, pattern: "^[0-9a-f]{32}$" }
+    get:
+      operationId: getRun
+      summary: 查詢本應用建立的任務
+      responses:
+        "200": { $ref: "#/components/responses/Result" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: cancelRun
+      summary: 以具有取消權限的應用金鑰停止自己的任務
+      responses:
+        "202": { $ref: "#/components/responses/Result" }
+        "200": { $ref: "#/components/responses/Result" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    application:
+      type: http
+      scheme: bearer
+  schemas:
+    Run:
+      type: object
+      additionalProperties: false
+      required: [id, status]
+      properties:
+        id: { type: string, pattern: "^[0-9a-f]{32}$" }
+        status:
+          enum:
+            [
+              running,
+              cancelling,
+              done,
+              stopped,
+              interrupted,
+              blocked,
+              incomplete,
+              error,
+            ]
+        output: { type: string }
+      if: { properties: { status: { const: done } } }
+      then: { required: [output] }
+      else: { not: { required: [output] } }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+  responses:
+    Result:
+      description: 目前狀態，完成後含最終文字
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Run" }
+    Error:
+      description: 查詢、內容或授權失敗
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Overloaded:
+      description: 目前沒有可用容量
+      headers:
+        Retry-After: { schema: { type: integer, minimum: 1 } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }

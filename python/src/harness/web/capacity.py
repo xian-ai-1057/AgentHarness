@@ -20,17 +20,24 @@ class RunCapacity:
             self.total,
             _limit("HARNESS_MAX_RUNS_PER_USER", self.total if local else 5),
         )
+        self.per_app = min(
+            self.total, _limit("HARNESS_MAX_RUNS_PER_APP", self.per_user)
+        )
+        self.app_rejections = 0
         self._owners: Counter[str] = Counter()
         self.active = self.peak = self.started = 0
         self.user_rejections = self.global_rejections = 0
         self.slow_streams = 0
 
-    def rejection(self, owner: str) -> int | None:
+    def rejection(self, owner: str, *, app: bool = False) -> int | None:
         if self.active >= self.total:
             self.global_rejections += 1
             return 503
-        if self._owners[owner] >= self.per_user:
-            self.user_rejections += 1
+        if self._owners[owner] >= (self.per_app if app else self.per_user):
+            if app:
+                self.app_rejections += 1
+            else:
+                self.user_rejections += 1
             return 429
         return None
 
@@ -50,6 +57,8 @@ class RunCapacity:
         return {
             "maxRuns": self.total,
             "maxRunsPerUser": self.per_user,
+            "maxRunsPerApp": self.per_app,
+            "rejectedPerApp": self.app_rejections,
             "active": self.active,
             "peak": self.peak,
             "started": self.started,

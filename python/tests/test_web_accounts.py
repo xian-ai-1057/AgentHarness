@@ -2347,6 +2347,8 @@ class TestRunCapacity:
         assert metrics == dict(
             maxRuns=2,
             maxRunsPerUser=1,
+            maxRunsPerApp=1,
+            rejectedPerApp=0,
             active=2,
             peak=2,
             started=2,

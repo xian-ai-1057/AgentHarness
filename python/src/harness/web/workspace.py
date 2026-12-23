@@ -92,6 +92,7 @@ from harness.web import mcp_admin
 from harness.web import migration
 from harness.web import personal_knowledge as personal_lib
 from harness.web import releases
+from harness.web import services
 from harness.web import skill_admin
 from harness.web import uploads as uploads_lib
 from harness.web import user_agents as user_agents_lib
@@ -308,6 +309,7 @@ class Workspace:
         maintainers: knowledge_admin.MaintainerStore | None = None,
         user_agents: user_agents_lib.UserAgentStore | None = None,
         release_store: releases.ReleaseStore | None = None,
+        services_store: services.ServiceStore | None = None,
         personal: personal_lib.PersonalKnowledgeStore | None = None,
     ) -> None:
         """建立 Workspace。
@@ -326,6 +328,7 @@ class Workspace:
                 管理者能管理知識庫。
             user_agents: 使用者自建的 agent；None 時不提供這個功能。
             release_store: 帳號模式的團隊 Agent 版本庫。
+            services_store: 綁定團隊版本的應用身分。
             personal: 個人知識庫；預設存在專案的 .harness/harness.db。
 
         Raises:
@@ -346,6 +349,7 @@ class Workspace:
         self._maintainers = maintainers if auth_mode == "accounts" else None
         self._user_agents = user_agents
         self._releases = release_store if self._groups else None
+        self.services = services_store if self._releases else None
         self.personal = personal or personal_lib.PersonalKnowledgeStore(
             project.root
         )
@@ -2348,6 +2352,44 @@ class Workspace:
             "replyModels": state.reply_models,
         }
 
+    def service_result(
+        self, user: services.ServiceUser, sid: str
+    ) -> dict[str, Any]:
+        """程式呼叫只提供終態文字，排除工具輸入輸出、部分回覆與內部錯誤。"""
+        state = self._find(user.id, sid)
+        if state is None or state.agent != user.agent:
+            raise WebError(404, "找不到任務。")
+        if state.task is None:
+            self._states.pop(sid, None)
+        result = {"id": sid, "status": state.status}
+        if state.task is not None:
+            result["status"] = "running"
+        elif state.stop_reason == INTERRUPTED_STOP_REASON:
+            result["status"] = "interrupted"
+        elif state.status == "done" and state.stop_reason == "end_turn":
+            # 推論端回報用量時，最後一筆可能是框架的 usage 紀錄。
+            last = next(
+                (
+                    m
+                    for m in reversed(state.session.messages)
+                    if not compaction_lib.is_record(m)
+                ),
+                {},
+            )
+            if last.get("role") == "assistant" and isinstance(
+                last.get("content"), str
+            ):
+                result["output"] = last["content"]
+            else:
+                result["status"] = "error"
+        elif state.status == "done":
+            result["status"] = (
+                "blocked" if state.stop_reason == "blocked" else "incomplete"
+            )
+        elif state.status not in ("stopped", "error"):
+            result["status"] = "interrupted"
+        return result
+
     def start_run(
         self,
         user: accounts_lib.User,
@@ -3119,7 +3161,9 @@ class Workspace:
         # 到 _start 登記前沒有 await。拒絕時不能新增對話、補寫工具紀錄或改標題。
         if self._closing:
             raise WebError(503, "服務正在關閉")
-        status = self.capacity.rejection(user.id)
+        status = self.capacity.rejection(
+            user.id, app=isinstance(user, services.ServiceUser)
+        )
         if status == 429:
             raise WebError(status, "你的執行中對話已達上限，請稍後再試")
         if status == 503:
@@ -3155,8 +3199,15 @@ class Workspace:
             self._execute(state, text)
         )
         self.capacity.start(user.id)
+        expiry = None
+        if isinstance(user, services.ServiceUser):
+            expiry = asyncio.get_running_loop().call_later(
+                max(0, user.expires - time.time()), state.task.cancel
+            )
 
         def finished(task: asyncio.Task) -> None:
+            if expiry is not None:
+                expiry.cancel()
             self.capacity.finish(user.id)
             # create_task 後立刻取消時，coroutine 連 finally 都不會進入。
             if state.task is task and task.cancelled():
@@ -3262,6 +3313,9 @@ class Workspace:
         if not self._closing:
             self._save_meta(state)
         self._touch(state)
+        # 應用只查結果，每次呼叫都是新對話。完成後釋放完整的工具歷史。
+        if isinstance(state.run_user, services.ServiceUser):
+            self._states.pop(state.session.id, None)
 
     def _handle(self, state: _State, event: datatypes.Event) -> None:
         """把主迴圈的事件轉成給瀏覽器的事件。"""
@@ -3446,6 +3500,8 @@ class Workspace:
 
     def _live_active(self, user: accounts_lib.User) -> bool:
         """這個帳號現在還能用嗎（沒有被停用或刪除，包括從指令列改的）。"""
+        if isinstance(user, services.ServiceUser):
+            return self.services is not None and self.services.active(user.id)
         if self._users is None:
             return True
         current = self._users(user.id)
@@ -3453,6 +3509,8 @@ class Workspace:
 
     def _live_admin(self, user: accounts_lib.User) -> bool:
         """這個人現在是不是管理者（停用或刪除的帳號都不是）。"""
+        if isinstance(user, services.ServiceUser):
+            return False
         if self._users is None:
             return user.is_admin
         current = self._users(user.id)
@@ -3462,7 +3520,9 @@ class Workspace:
         self, user: accounts_lib.User
     ) -> memory_lib.MemoryStore | None:
         """這個人自己的長期記憶；專案沒有開啟記憶時為 None。"""
-        if self.project.memory is None:
+        if self.project.memory is None or isinstance(
+            user, services.ServiceUser
+        ):
             return None
         if self.auth_mode == "local":
             # 本機模式和 CLI 共用 .harness/memory.json。
@@ -3500,6 +3560,9 @@ class Workspace:
         async def approve(
             call: datatypes.ToolCall, target: tools_lib.Tool
         ) -> bool:
+            if isinstance(state.run_user, services.ServiceUser):
+                # API 沒有互動式核准人。需要確認時一律拒絕。
+                return False
             # 這段對話已經允許這個工具，或同意過一模一樣的呼叫：不再問。
             # 每次都要同意的工具（ontology 的 run_action）例外。
             key = _call_key(target.name, call.arguments)
@@ -3920,7 +3983,13 @@ class Workspace:
         """
         if self._setup_access is not None and self._setup_access[0] is user:
             return self._setup_access[1]
-        if self._groups is None or self._live_admin(user):
+        if isinstance(user, services.ServiceUser):
+            # 應用只取發布群組本身的權限，不額外聯集「所有人」。
+            group = self._require_groups().resource_group(user.group_id)
+            if not group:
+                raise WebError(403, "應用的發布群組已移除。")
+            access = groups_lib.union([group])
+        elif self._groups is None or self._live_admin(user):
             access = groups_lib.FULL_ACCESS
         else:
             access = self._groups.access_for(user)
@@ -3940,9 +4009,15 @@ class Workspace:
         """
         access = self._access(user)
         admin = self.auth_mode == "local" or self._live_admin(user)
-        groups = (
-            self._groups.groups_of(user.id) if self._groups is not None else []
-        )
+        if isinstance(user, services.ServiceUser):
+            group = self._require_groups().resource_group(user.group_id)
+            groups = [group] if group else []
+        else:
+            groups = (
+                self._groups.groups_of(user.id)
+                if self._groups is not None
+                else []
+            )
         names = {item.id for item in groups} | {item.name for item in groups}
         return ontology_lib.Viewer(
             user=user.username,
@@ -4293,7 +4368,8 @@ class Workspace:
             if (
                 state.task is not None
                 and releases.is_team(state.agent)
-                and not self._releases.active(state.agent, state.owner)
+                and state.run_user is not None
+                and not self._runnable_custom(state.run_user, state.agent)
             ):
                 state.stop_notice = "已失去團隊 Agent 的使用權限。"
                 state.task.cancel()
@@ -4301,6 +4377,10 @@ class Workspace:
     def _runnable_custom(
         self, user: accounts_lib.User, name: str
     ) -> user_agents_lib.UserAgent | None:
+        if isinstance(user, services.ServiceUser):
+            if name != user.agent or not self._live_active(user):
+                return None
+            return self._release_store().active(name)
         if releases.is_team(name):
             return self._release_store().active(name, user.id)
         return self._own_agent(user, name)
@@ -4505,6 +4585,8 @@ class Workspace:
         """
         access = access or self._access(user)
         record = None
+        if isinstance(user, services.ServiceUser) and user.agent != agent:
+            raise WebError(403, "未授權的 Agent。")
         if user_agents_lib.is_key(agent):
             record = self._runnable_custom(user, agent)
             if record is None:
@@ -5196,7 +5278,14 @@ class Workspace:
         self, user: accounts_lib.User, agent: str, *, persist: bool = True
     ) -> _State:
         """建立已由 _check_run_allowed 驗證的對話。"""
-        session = sessions_lib.create(self._sessions_dir(user.id))
+        if isinstance(user, services.ServiceUser):
+            sid = uuid.uuid4().hex
+            path = self._sessions_dir(user.id) / f"{sid}.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch(exist_ok=False)
+            session = sessions_lib.Session(sid, path)
+        else:
+            session = sessions_lib.create(self._sessions_dir(user.id))
         state = self._track(session, agent, _now(), user.id)
         if persist:
             self._save_meta(state)
@@ -5244,6 +5333,9 @@ class Workspace:
     def _save_meta(self, state: _State) -> None:
         """把起始 agent、名稱、選項、評價、回覆的模型與允許過的工具存檔。"""
         meta: dict[str, Any] = {"agent": state.agent}
+        if state.owner.startswith(services.PREFIX) and state.task is None:
+            meta["serviceStatus"] = state.status
+            meta["serviceStop"] = state.stop_reason
         if state.agent_label is not None:
             meta["agentLabel"] = state.agent_label
         if state.custom_title is not None:
@@ -5707,6 +5799,11 @@ def _restore_meta(state: _State, meta: dict[str, Any]) -> None:
 
     格式不對的部分略過。
     """
+    if state.owner.startswith(services.PREFIX) and meta.get(
+        "serviceStatus"
+    ) in ("done", "error", "stopped"):
+        state.status = meta["serviceStatus"]
+        state.stop_reason = meta.get("serviceStop")
     title = meta.get("title")
     if isinstance(title, str) and title.strip():
         state.custom_title = title

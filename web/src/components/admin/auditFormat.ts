@@ -123,6 +123,14 @@ export function formatTime(ms: number): string {
 export function describeDetail(entry: AuditEntry): string {
   const detail = entry.detail as Record<string, unknown>;
   switch (entry.action) {
+    case "service.issue":
+      return [
+        `版本 ${detail.release}`,
+        `${detail.days} 天`,
+        detail.canCancel ? "可取消" : "僅執行與查詢",
+      ].join(" · ");
+    case "service.run":
+      return String(detail.agent ?? "");
     case "agent.submit":
     case "agent.approve":
     case "agent.reject":

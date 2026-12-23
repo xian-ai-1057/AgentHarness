@@ -49,6 +49,7 @@ import type {
   ReviewQueue,
   RunCapacity,
   SearchResult,
+  ServiceApp,
   SessionDetail,
   SessionOptions,
   SessionSummary,
@@ -109,6 +110,20 @@ async function request<T>(
 }
 
 export const api = {
+  serviceApps: () => request<{ apps: ServiceApp[] }>("GET", "/admin/apps"),
+  issueApp: (body: {
+    name: string;
+    days: number;
+    releaseId: string;
+    revision: number;
+    canCancel: boolean;
+  }) =>
+    request<{ id: string; token: string; expiresAt: number }>(
+      "POST",
+      "/admin/apps",
+      body,
+    ),
+  revokeApp: (id: string) => request("DELETE", `/admin/apps/${id}`),
   capacity: () => request<RunCapacity>("GET", "/admin/capacity"),
   project: () => request<ProjectInfo>("GET", "/project"),
   sessions: () => request<SessionSummary[]>("GET", "/sessions"),

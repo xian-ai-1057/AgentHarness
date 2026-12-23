@@ -1297,6 +1297,7 @@ export interface ReleaseStatus {
 
 export interface AgentRelease extends ReleaseStatus {
   ownerId: string;
+  publication: number;
   id: string;
   agentId: string;
   agent: UserAgentInfo;
@@ -1305,6 +1306,15 @@ export interface AgentRelease extends ReleaseStatus {
   revision: number;
   groupId: string | null;
   submittedAt: number;
+}
+
+export interface ServiceApp {
+  id: string;
+  name: string;
+  releaseId: string;
+  canCancel: boolean;
+  expiresAt: number;
+  status: "active" | "expired" | "inactive" | "revoked";
 }
 
 export type ReviewAction = "approve" | "reject" | "retire" | "restore";
@@ -1464,6 +1474,8 @@ export interface AdminAgentList {
 export interface RunCapacity {
   maxRuns: number;
   maxRunsPerUser: number;
+  maxRunsPerApp: number;
+  rejectedPerApp: number;
   active: number;
   peak: number;
   started: number;

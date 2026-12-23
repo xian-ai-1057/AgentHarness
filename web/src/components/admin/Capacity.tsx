@@ -88,7 +88,8 @@ export function Capacity() {
                   : `可再執行 ${data.maxRuns - data.active} 個對話`}
               </span>
               <span className="subtle">
-                每人上限 {data.maxRunsPerUser} · 同時執行尖峰 {data.peak}
+                每人上限 {data.maxRunsPerUser} · 每個應用上限{" "}
+                {data.maxRunsPerApp} · 同時執行尖峰 {data.peak}
               </span>
             </div>
           </div>
@@ -103,6 +104,7 @@ export function Capacity() {
               [
                 ["已受理回合", data.started],
                 ["個人超額拒絕（429）", data.rejectedPerUser],
+                ["應用超額拒絕（429）", data.rejectedPerApp],
                 ["總量超額拒絕（503）", data.rejectedGlobal],
                 ["串流積壓斷線", data.slowStreams],
               ] as const

@@ -14,6 +14,18 @@ python benchmarks/chat.py --team --requests 500 --expect-accepted 100
 
 測量開始前先建立連線及發布版本。受理延遲包含被拒絕的請求，另列狀態碼與完成數。假模型等所有已受理的呼叫進入後才同時釋放。此測試只涵蓋 Web、授權與串流開銷，未計入真實推論或冷連線建立時間。
 
+## 單一應用併發
+
+`--service` 使用一組臨時應用金鑰，送出多個不同的業務請求並逐筆輪詢驗證文字結果。只有一個應用身分，`--users` 在此模式不生效。沿用預連線和假模型條件。放行後至取得答案的延遲包含查詢開銷，沒有 SSE 或模型首字數據。
+
+```bash
+export HARNESS_MAX_RUNS=100 HARNESS_MAX_RUNS_PER_APP=100
+python benchmarks/chat.py --service --requests 100 --expect-accepted 100
+python benchmarks/chat.py --service --requests 500 --expect-accepted 100
+```
+
+這是隔離測試參數。若單一應用可占滿所有容量，其他聊天使用者會收到 503。共用部署請依實際流量調低應用上限。
+
 ## 固定測試條件
 
 兩張 GPU 在同一台主機。先比較 vLLM 內建的兩個 Data Parallel 副本與單一 Tensor Parallel 雙卡模型，兩組輪流獨占相同的 GPU，不同時啟動。先確定單卡載入後可用 KV cache 足以容納目標工作量。FP8 權重量化不代表 KV cache 也採用 FP8。每次記錄 GPU、互連拓樸、驅動程式、映像 digest、vLLM 版本、模型 revision、量化方式、tokenizer、chat template、context、prefix caching 和啟動時公布的 KV cache 容量。

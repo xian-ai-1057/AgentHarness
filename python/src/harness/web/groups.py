@@ -210,6 +210,14 @@ class GroupStore:
             members = _members(db)
         return [_group(row, members.get(row["id"], ())) for row in rows]
 
+    def resource_group(self, group_id: str) -> Group | None:
+        """只讀資源，避免每次應用呼叫都載入全站成員。"""
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM access_groups WHERE id=?", (group_id,)
+            ).fetchone()
+        return _group(row, ()) if row else None
+
     def get_group(self, group_id: str) -> Group | None:
         """依識別碼找群組，找不到時為 None。"""
         return next(

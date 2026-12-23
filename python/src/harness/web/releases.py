@@ -138,6 +138,7 @@ class ReleaseStore:
                     "version": row["version"],
                     "status": row["status"],
                     "revision": row["current"],
+                    "publication": row["revision"],
                     "groupId": row["group_id"],
                     "submittedAt": row["submitted"] * 1000,
                     "reviewer": row["reviewer"],

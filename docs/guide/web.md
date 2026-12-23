@@ -258,6 +258,12 @@ Python Web 在帳號模式開放團隊版本。可先用獨立測試專案建立
 
 草稿或版本狀態已變更時會回 409，請重新整理後再審核。聊天仍使用 `POST /api/sessions`，從 `GET /api/project` 的 `agents` 選取有 `team` 的項目，傳入其 `name` 作為 `agent`。
 
+### 應用金鑰 {#應用金鑰}
+
+在「管理平台 → Agent → 應用金鑰」選擇發布版本、名稱和有效天數。金鑰只顯示一次，請保存在應用後端。應用以 Bearer 金鑰呼叫 `POST /api/v1/runs`，提供 `Idempotency-Key` 標頭和 JSON 文字欄位 `text`。以 `GET /api/v1/runs/{id}` 取得自己的結果，另有取消權限時可使用 `DELETE` 停止自己的任務。
+
+每個金鑰只綁定一次發布，工具與知識庫受發布群組限制。需要人工核准的工具會被拒絕。撤銷會停止該應用執行中的任務。換版或復原後，請重新簽發金鑰。專案內的 `python/examples/service-api.yaml` 提供 API 契約，`python/examples/service_client.py` 示範呼叫、重試與查詢。
+
 ## 模型中台（LiteLLM） <span class="badge-py">Python 版</span> {#模型中台}
 
 模型連到 [LiteLLM Proxy](/guide/model#用-litellm-proxy-接任何模型) 這類模型中台時（設定了 `HARNESS_BASE_URL`），額度、預算、限流、供應商金鑰與「誰能用哪個模型」都交給中台管，harness 負責把**是誰在用**告訴中台，並把中台的回覆轉成看得懂的話：

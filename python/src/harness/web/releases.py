@@ -44,6 +44,8 @@ CREATE INDEX IF NOT EXISTS releases_owner ON agent_releases(owner_id);
 CREATE INDEX IF NOT EXISTS releases_revision
     ON agent_releases(agent_id, revision);
 CREATE INDEX IF NOT EXISTS releases_status ON agent_releases(status);
+CREATE INDEX IF NOT EXISTS releases_menu
+    ON agent_releases(status, submitted DESC);
 """
 # 群組移除後立即失效。即使是管理者，執行也要屬於發布對象。
 _LIVE = """SELECT r.* FROM agent_releases r

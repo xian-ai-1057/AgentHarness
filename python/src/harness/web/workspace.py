@@ -4721,15 +4721,10 @@ class Workspace:
                 found.append(self.personal.knowledge_base(base))
         return found
 
-    def _build_user_agent(
+    def _user_agent_settings(
         self, record: user_agents_lib.UserAgent
-    ) -> agents_lib.Agent:
-        """把自建 agent 的設定組成 Agent。
-
-        工具組、知識庫與技能已經被拿掉的略過；群組的限制在執行時套用
-        （見 _scoped_agent、_knowledge_converter），和專案的 agent 一樣。
-        專案的 AGENTS.md（共用規範）接在指示後面。
-        """
+    ) -> tuple[list[tools_lib.Tool], str | None, int]:
+        """選單與執行共用的工具、模型和回合上限，不載入指示或技能內容。"""
         project = self.project
         tools: dict[str, tools_lib.Tool] = {}
         snapshot = record if isinstance(record, releases.Snapshot) else None
@@ -4744,10 +4739,35 @@ class Workspace:
             project.knowledge_bases[base_id]
             for base_id in record.knowledge_bases
             if base_id in project.knowledge_bases
-        ] + self._owner_personal_bases(record)
+        ]
+        if record.knowledge_bases:
+            bases.extend(self._owner_personal_bases(record))
         if bases:
             search = knowledge_lib.search_tool(bases, None, 5)
             tools[search.name] = search
+        model = record.model
+        if model is not None and model not in {
+            item["name"] for item in self._model_options()
+        }:
+            model = None
+        return (
+            list(tools.values()),
+            model or self._settings["model"],
+            self._settings["maxTurns"] or 20,
+        )
+
+    def _build_user_agent(
+        self, record: user_agents_lib.UserAgent
+    ) -> agents_lib.Agent:
+        """把自建 agent 的設定組成 Agent。
+
+        工具組、知識庫與技能已經被拿掉的略過；群組的限制在執行時套用
+        （見 _scoped_agent、_knowledge_converter），和專案的 agent 一樣。
+        專案的 AGENTS.md（共用規範）接在指示後面。
+        """
+        project = self.project
+        tools, model, max_turns = self._user_agent_settings(record)
+        snapshot = record if isinstance(record, releases.Snapshot) else None
         available = self._available_skills(owner_id=record.owner_id or None)
         chosen_skills = [
             available[name][0] for name in record.skills if name in available
@@ -4764,11 +4784,6 @@ class Workspace:
                 )
                 for skill in chosen_skills
             ]
-        model = record.model
-        if model is not None and model not in {
-            item["name"] for item in self._model_options()
-        }:
-            model = None
         header = f"你是「{record.name}」"
         if record.description:
             header += f"：{record.description}"
@@ -4786,10 +4801,10 @@ class Workspace:
                 for part in (header + "。", record.instructions, rules)
                 if part
             ),
-            tools=list(tools.values()),
-            model=model or self._settings["model"],
+            tools=tools,
+            model=model,
             model_params=dict(params) if isinstance(params, dict) else {},
-            max_turns=self._settings["maxTurns"] or 20,
+            max_turns=max_turns,
             description=record.description,
             skills=chosen_skills,
         )
@@ -4821,7 +4836,7 @@ class Workspace:
                     }
                 )
         for record in self._user_agents.owned_by(user.id):
-            info = self._agent_info(record.key, hidden, models, access)
+            info = self._agent_info(record.key, hidden, models, access, record)
             found.append(
                 {
                     **info,
@@ -4838,7 +4853,7 @@ class Workspace:
                             else {}
                         ),
                     },
-                    "knowledge": self._agent_bases(record.key, bases),
+                    "knowledge": self._agent_bases(record.key, bases, record),
                 }
             )
         return found
@@ -4916,13 +4931,15 @@ class Workspace:
         access: groups_lib.Access = groups_lib.FULL_ACCESS,
         record: user_agents_lib.UserAgent | None = None,
     ) -> dict[str, Any]:
-        agent = (
-            self._build_user_agent(record)
-            if record
-            else self._agent_entry(name)
-        )
+        if record is not None:
+            tools, model, max_turns = self._user_agent_settings(record)
+            description = record.description
+        else:
+            agent = self._agent_entry(name)
+            tools, model = agent.tools, agent.model
+            max_turns, description = agent.max_turns, agent.description
         hidden = hidden or set()
-        model = agent.model or llm.default_model()
+        model = model or llm.default_model()
         # 群組沒有開放 agent 自己的模型時，畫面上顯示實際會用的模型。
         if access.models is not None and model not in access.models:
             model = models[0]["name"] if models else model
@@ -4947,13 +4964,11 @@ class Workspace:
             turns_source = "default"
         return {
             "name": name,
-            "description": agent.description,
-            "tools": [
-                item.name for item in agent.tools if id(item) not in hidden
-            ],
+            "description": description,
+            "tools": [item.name for item in tools if id(item) not in hidden],
             "model": model,
             "modelSource": model_source,
-            "maxTurns": agent.max_turns,
+            "maxTurns": max_turns,
             "maxTurnsSource": turns_source,
         }
 

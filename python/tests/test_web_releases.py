@@ -439,3 +439,50 @@ async def test_review_pages_keep_current_revision_and_publication(site):
     ):
         assert (await boss.api("GET", path + "?" + invalid))[0] == 400
     assert (await alice.api("GET", path + "?view=apps"))[0] == 403
+
+
+async def test_agent_menu_config_reads_do_not_grow_per_agent(site, monkeypatch):
+    from harness.web import workspace
+
+    s = await site()
+    boss, alice, bob = await actors(s)
+    original = workspace.config_lib.read_config
+    reads = 0
+
+    def count(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(workspace.config_lib, "read_config", count)
+
+    async def menu(person):
+        nonlocal reads
+        reads = 0
+        status, project = await person.api("GET", "/project")
+        assert status == 200
+        return reads, project["agents"]
+
+    base, _ = await menu(bob)
+    for i in range(5):
+        _, draft = await alice.api(
+            "POST", "/agents", {**LAWYER, "name": f"測試助理{i}"}
+        )
+        assert await submit(alice, draft) == 201
+        assert (
+            await decide(boss, (await queue(boss))[0], "approve", "everyone")
+            == 200
+        )
+    for person, expected in [(bob, 5), (alice, 10)]:
+        count_after, agents = await menu(person)
+        entries = [a for a in agents if a.get("team") or a.get("custom")]
+        assert len(entries) == expected
+        assert all(
+            a["description"] == LAWYER["description"]
+            and "read_file" in a["tools"]
+            for a in entries
+        )
+        assert all("instructions" not in a for a in entries)
+        assert count_after == base
+    await boss.api("PATCH", "/admin/groups/everyone", {"toolsets": []})
+    assert all(not a["tools"] for a in await visible(bob))

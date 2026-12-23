@@ -239,6 +239,7 @@ class _State:
     mode: str | None = None
     approvals: dict[str, _Pending] = dataclasses.field(default_factory=dict)
     task: asyncio.Task | None = None
+    queued_text: str | None = None
     # subagent 內部呼叫的工具，依上層 ask_<名稱> 呼叫的 id 分組。
     # subagent 的對話不存檔，這裡只保留到伺服器重新啟動。
     subagent_steps: dict[str, list[dict[str, Any]]] = dataclasses.field(
@@ -2386,9 +2387,16 @@ class Workspace:
             WebError: 找不到這段對話（或它是別人的）。
         """
         state = self._require(user, session_id)
+        messages = state.session.messages
+        if state.queued_text is not None:
+            # 在等待畫面保留送出的內容。通過輸入防護後才會寫入對話。
+            messages = [
+                *messages,
+                {"role": "user", "content": state.queued_text},
+            ]
         return {
             "summary": self._summary(state),
-            "messages": state.session.messages,
+            "messages": messages,
             "partial": state.partial,
             "approvals": [item.approval for item in state.approvals.values()],
             "mode": state.mode,
@@ -2410,7 +2418,14 @@ class Workspace:
         result = {"id": sid, "status": state.status}
         if state.task is not None:
             result["status"] = "running"
-        elif state.stop_reason == INTERRUPTED_STOP_REASON:
+            if state.activity == {"kind": "queued"}:
+                result["queued"] = True
+        elif state.stop_reason == "queue_timeout":
+            result["code"] = "queue_timeout"
+        elif state.stop_reason in (
+            INTERRUPTED_STOP_REASON,
+            "queue_interrupted",
+        ):
             result["status"] = "interrupted"
         elif state.status == "done" and state.stop_reason == "end_turn":
             # 推論端回報用量時，最後一筆可能是框架的 usage 紀錄。
@@ -2604,7 +2619,8 @@ class Workspace:
         self._check_capacity(user)
         state.compact_request = instructions
         self._start(state, None, user, folder)
-        self._set_activity(state, {"kind": "compacting"})
+        if state.activity != {"kind": "queued"}:
+            self._set_activity(state, {"kind": "compacting"})
         return self._summary(state)
 
     async def _compact_now(
@@ -3211,6 +3227,8 @@ class Workspace:
             user.id, app=isinstance(user, services.ServiceUser)
         )
         if status == 429:
+            if self.capacity.max_queued:
+                raise WebError(status, "你的排隊名額已滿，請稍後再試")
             raise WebError(status, "你的執行中對話已達上限，請稍後再試")
         if status == 503:
             raise WebError(status, "目前對話已滿，請稍後再試")
@@ -3235,16 +3253,39 @@ class Workspace:
         state.tool_errors = 0
         state.stop_reason = None
         state.partial = ""
-        # 記下「執行中」，伺服器在這一輪結束前停掉時，下次啟動才知道。
-        self._save_meta(state)
-        self._emit(
-            {"type": "run_start", "sessionId": state.session.id, "text": text}
+        slot = self.capacity.start(
+            user.id, app=isinstance(user, services.ServiceUser)
         )
-        self._touch(state)
-        state.task = asyncio.get_running_loop().create_task(
-            self._execute(state, text)
-        )
-        self.capacity.start(user.id)
+        try:
+            if slot.ready is not None:
+                state.activity = {"kind": "queued"}
+                state.queued_text = text
+                # 尚未進入 Agent Loop 也須能在重啟後辨識中斷。
+                if (
+                    state.session.path is not None
+                    and not state.session.path.exists()
+                ):
+                    state.session.path.parent.mkdir(parents=True, exist_ok=True)
+                    state.session.path.touch(exist_ok=False)
+            self._save_meta(state)
+            self._emit(
+                {
+                    "type": "run_start",
+                    "sessionId": state.session.id,
+                    "text": text,
+                }
+            )
+            self._touch(state)
+            state.task = asyncio.get_running_loop().create_task(
+                self._execute(state, text, slot)
+            )
+        except BaseException:
+            self.capacity.finish(slot)
+            state.queued_text = None
+            state.status = "error"
+            state.activity = None
+            state.compact_request = None
+            raise
         expiry = None
         if isinstance(user, services.ServiceUser):
             expiry = asyncio.get_running_loop().call_later(
@@ -3254,7 +3295,7 @@ class Workspace:
         def finished(task: asyncio.Task) -> None:
             if expiry is not None:
                 expiry.cancel()
-            self.capacity.finish(user.id)
+            self.capacity.finish(slot)
             # create_task 後立刻取消時，coroutine 連 finally 都不會進入。
             if state.task is task and task.cancelled():
                 state.status = "stopped"
@@ -3267,17 +3308,46 @@ class Workspace:
 
         state.task.add_done_callback(finished)
 
-    async def _execute(self, state: _State, text: str | None) -> None:
+    async def _execute(
+        self, state: _State, text: str | None, slot: capacity.Slot
+    ) -> None:
         session_id = state.session.id
         project = self.project
         user = state.run_user or accounts_lib.LOCAL_USER
         folder = state.run_folder
         assert folder is not None
         try:
+            if slot.ready is not None:
+                if not await self.capacity.wait(slot):
+                    state.status = "stopped"
+                    state.stop_reason = "queue_timeout"
+                    state.notice = "排隊逾時，尚未執行，請重新送出。"
+                    self._emit({"type": "run_stopped", "sessionId": session_id})
+                    return
+                if self._closing or not self._live_active(user, same_role=True):
+                    state.stop_notice = ACCOUNT_CHANGED_NOTICE
+                    raise asyncio.CancelledError
+                await self.refresh_model_access(user)
+                if self._closing or not self._live_active(user, same_role=True):
+                    state.stop_notice = ACCOUNT_CHANGED_NOTICE
+                    raise asyncio.CancelledError
+                folder = self._run_folder(user, state.options["folder"])
+                state.run_folder = folder
+                state.queued_text = None
+                kind = (
+                    "compacting"
+                    if state.compact_request is not None
+                    else "thinking"
+                )
+                self._set_activity(state, {"kind": kind})
+                self._save_meta(state)
             # 只在同步組裝 agent 時重用同一次權限讀取。不可跨 await、
             # 跨回合或沿用到工具執行時的即時權限判斷。
             self._setup_access = (user, self._access(user))
             try:
+                # 團隊版本由 _run_agent 再次核對發布狀態與群組。
+                if slot.ready is not None and not releases.is_team(state.agent):
+                    self._check_run_allowed(user, state.agent)
                 agent = self._run_agent(state)
                 viewer = self._ontology_viewer(user)
                 model_fn = self._classified_model_fn(state, user)
@@ -3347,6 +3417,8 @@ class Workspace:
             self._finish_run(state)
 
     def _finish_run(self, state: _State) -> None:
+        state.queued_text = None
+        state.compact_request = None
         self._keep_classification(state)
         state.task = None
         for pending in list(state.approvals.values()):
@@ -3544,14 +3616,20 @@ class Workspace:
             lambda: self._live_active(user),
         )
 
-    def _live_active(self, user: accounts_lib.User) -> bool:
+    def _live_active(
+        self, user: accounts_lib.User, *, same_role: bool = False
+    ) -> bool:
         """這個帳號現在還能用嗎（沒有被停用或刪除，包括從指令列改的）。"""
         if isinstance(user, services.ServiceUser):
             return self.services is not None and self.services.active(user.id)
         if self._users is None:
             return True
         current = self._users(user.id)
-        return current is not None and not current.disabled
+        return (
+            current is not None
+            and not current.disabled
+            and (not same_role or current.role == user.role)
+        )
 
     def _live_admin(self, user: accounts_lib.User) -> bool:
         """這個人現在是不是管理者（停用或刪除的帳號都不是）。"""
@@ -5420,6 +5498,11 @@ class Workspace:
         也保留）；更早的版本沒有這個記錄，就看紀錄裡有沒有還沒有結果的
         工具呼叫。只在還有東西可以接著做時才標記。
         """
+        if meta.get("queued") is True:
+            state.status = "stopped"
+            state.stop_reason = "queue_interrupted"
+            state.notice = "排隊時服務中斷，未自動重送，請重新送出。"
+            return
         messages = state.session.messages
         running = meta.get("running") is True
         if not running and not loop.dangling_tool_calls(messages):
@@ -5433,6 +5516,10 @@ class Workspace:
     def _save_meta(self, state: _State) -> None:
         """把起始 agent、名稱、選項、評價、回覆的模型與允許過的工具存檔。"""
         meta: dict[str, Any] = {"agent": state.agent}
+        if state.activity == {"kind": "queued"}:
+            meta["queued"] = True
+        if state.stop_reason == "queue_timeout":
+            meta["queueTimeout"] = True
         if state.owner.startswith(services.PREFIX) and state.task is None:
             meta["serviceStatus"] = state.status
             meta["serviceStop"] = state.stop_reason
@@ -5904,6 +5991,10 @@ def _restore_meta(state: _State, meta: dict[str, Any]) -> None:
     ) in ("done", "error", "stopped"):
         state.status = meta["serviceStatus"]
         state.stop_reason = meta.get("serviceStop")
+    if meta.get("queueTimeout") is True:
+        state.status = "stopped"
+        state.stop_reason = "queue_timeout"
+        state.notice = "排隊逾時，尚未執行，請重新送出。"
     title = meta.get("title")
     if isinstance(title, str) and title.strip():
         state.custom_title = title

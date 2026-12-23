@@ -39,6 +39,7 @@ export function formatTokens(tokens: number): string {
 export function activityLabel(activity: Activity | undefined): string {
   if (!activity) return "";
   const who = activity.agent ? `${activity.agent}：` : "";
+  if (activity.kind === "queued") return "排隊中";
   if (activity.kind === "waiting")
     return `${who}等你確認 ${activity.tool ?? ""}`;
   if (activity.kind === "tool") return `${who}執行 ${activity.tool ?? "工具"}`;

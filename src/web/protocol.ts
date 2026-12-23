@@ -29,7 +29,7 @@ export type SessionStatus =
 /** 正在跑的對話此刻在做什麼。 */
 export interface Activity {
   /** compacting：正在壓縮對話（Python 版，摘要要多呼叫一次模型）。 */
-  kind: "thinking" | "tool" | "writing" | "waiting" | "compacting";
+  kind: "queued" | "thinking" | "tool" | "writing" | "waiting" | "compacting";
   /** kind 為 tool 或 waiting 時，相關的工具名稱。 */
   tool?: string;
   /**
@@ -1504,4 +1504,12 @@ export interface RunCapacity {
   rejectedPerUser: number;
   rejectedGlobal: number;
   slowStreams: number;
+  /** 有啟用短暫排隊的 Python Web 程序才提供。 */
+  maxQueued?: number;
+  maxQueuedPerOwner?: number;
+  queueTimeoutSeconds?: number;
+  queued?: number;
+  peakQueued?: number;
+  enqueued?: number;
+  queueTimeouts?: number;
 }

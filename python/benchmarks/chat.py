@@ -79,7 +79,16 @@ async def publish(site, http, store, author, *, app=False):
 
 
 async def run(
-    root, users, requests, expected, team=False, service=False, classified=False
+    root,
+    users,
+    requests,
+    expected,
+    team=False,
+    service=False,
+    classified=False,
+    expected_peak=None,
+    delay_ms=0,
+    rounds=1,
 ):
     (root / "agents").mkdir()
     config = "name: load\ndefaultAgent: main\n"
@@ -98,6 +107,7 @@ dataClassification:
     )
     release = asyncio.Event()
     models = Counter()
+    calls = Counter()
     entered = 0
     active = peak = 0
 
@@ -111,7 +121,10 @@ dataClassification:
         peak = max(peak, active)
         try:
             await release.wait()
+            if delay_ms:
+                await asyncio.sleep(delay_ms / 1000)
             text = messages[-1]["content"]
+            calls[text] += 1
             for part in text:
                 yield part
                 await asyncio.sleep(0)
@@ -142,7 +155,7 @@ dataClassification:
             aiohttp.ClientSession(
                 connector=aiohttp.TCPConnector(limit=0)
             ) as http,
-            asyncio.timeout(90),
+            asyncio.timeout(90 * rounds),
         ):
             agent = (
                 await publish(site, http, store, headers[0], app=service)
@@ -179,134 +192,189 @@ dataClassification:
             for i in range(0, requests, 50):
                 await asyncio.gather(*(warm(c) for c in senders[i : i + 50]))
             server._warm_up()
-            accepted = {}
-            statuses = Counter()
-            latency = []
-            started = time.perf_counter()
+            prior = {}
 
-            async def send(i):
-                owner = i % users
-                text = f"request-{i:05}"
-                async with senders[i].post(
-                    site.make_url(
-                        "/api/v1/runs" if service else "/api/sessions"
-                    ),
-                    headers={"Idempotency-Key": text} if service else {},
-                    json={"text": text, **({"agent": agent} if team else {})},
-                ) as response:
-                    body = await response.json()
-                    latency.append(time.perf_counter() - started)
-                    statuses[response.status] += 1
-                    if response.status == (202 if service else 201):
-                        if team:
-                            assert body["agent"] == agent
-                        accepted[body["id"]] = (owner, text)
-                    elif response.status not in (429, 503):
-                        raise RuntimeError((response.status, body))
+            async def burst(index):
+                nonlocal entered, peak
+                assert active == 0
+                entered = peak = 0
+                calls.clear()
+                models.clear()
+                release.clear()
+                accepted = {}
+                statuses = Counter()
+                latency = []
+                started = time.perf_counter()
 
-            await asyncio.gather(*(send(i) for i in range(requests)))
-            if expected is not None and len(accepted) != expected:
-                raise RuntimeError(f"預期受理 {expected}，實際 {statuses}")
-            assert len(accepted) == statuses[202 if service else 201]
-            while entered < len(accepted):
-                await asyncio.sleep(0.01)
-            assert entered == len(accepted) and active == entered and active > 0
-            if classified and models != {"synthetic-local": len(accepted)}:
-                raise RuntimeError(f"未依輸入等級派送：{models}")
-            finished = {}
-            first = {}
-            replies = {}
-            counts = Counter(owner for owner, _ in accepted.values())
+                async def send(i):
+                    owner = i % users
+                    text = f"request-{index}-{i:05}"
+                    async with senders[i].post(
+                        site.make_url(
+                            "/api/v1/runs" if service else "/api/sessions"
+                        ),
+                        headers={"Idempotency-Key": text} if service else {},
+                        json={
+                            "text": text,
+                            **({"agent": agent} if team else {}),
+                        },
+                    ) as response:
+                        body = await response.json()
+                        latency.append(time.perf_counter() - started)
+                        statuses[response.status] += 1
+                        if response.status == (202 if service else 201):
+                            if team:
+                                assert body["agent"] == agent
+                            accepted[body["id"]] = (owner, text)
+                        elif response.status not in (429, 503):
+                            raise RuntimeError((response.status, body))
 
-            async def receive(owner, stream):
-                remaining = counts[owner]
-                while remaining:
-                    line = await stream.content.readline()
-                    if not line:
-                        raise RuntimeError("SSE closed")
-                    if not line.startswith(b"data: "):
-                        continue
-                    event = json.loads(line[6:])
-                    sid = event.get("sessionId") or event.get(
-                        "summary", {}
-                    ).get("id")
-                    if sid is None:
-                        continue
-                    expected_owner, text = accepted[sid]
-                    assert expected_owner == owner
-                    if event["type"] == "text_delta":
-                        first.setdefault(sid, time.perf_counter() - released)
-                        replies[sid] = replies.get(sid, "") + event["text"]
-                    if event["type"] == "run_end":
-                        assert replies[sid] == text and sid not in finished
-                        finished[sid] = time.perf_counter() - released
-                        remaining -= 1
+                await asyncio.gather(*(send(i) for i in range(requests)))
+                if expected is not None and len(accepted) != expected:
+                    raise RuntimeError(f"預期受理 {expected}，實際 {statuses}")
+                assert len(accepted) == statuses[202 if service else 201]
+                capacity = app[server._WORKSPACE].capacity
+                queued = capacity.snapshot().get("queued", 0)
+                # 首批進入模型後放行，不能等排隊者也進入才放行。
+                target = len(accepted) - queued
+                if expected_peak is not None and target != expected_peak:
+                    raise RuntimeError(
+                        f"首批預期 {expected_peak}，實際 {target}"
+                    )
+                while entered < target:
+                    if capacity.active < target or capacity.timeouts:
+                        raise RuntimeError(f"首批未完成：{capacity.snapshot()}")
+                    await asyncio.sleep(0.01)
+                assert entered == target and active == entered and active > 0
+                finished = {}
+                first = {}
+                replies = {}
+                counts = Counter(owner for owner, _ in accepted.values())
 
-            async def poll(client, sid, text):
-                while True:
-                    async with client.get(
-                        site.make_url("/api/v1/runs/" + sid)
-                    ) as reply:
-                        reply.raise_for_status()
-                        body = await reply.json()
-                    if body["status"] != "running":
-                        assert body == {
-                            "status": "done",
-                            "id": sid,
-                            "output": text,
-                        }
-                        finished[sid] = time.perf_counter() - released
-                        return
-                    await asyncio.sleep(0.05)
+                async def receive(owner, stream):
+                    remaining = counts[owner]
+                    while remaining:
+                        line = await stream.content.readline()
+                        if not line:
+                            raise RuntimeError("SSE closed")
+                        if not line.startswith(b"data: "):
+                            continue
+                        event = json.loads(line[6:])
+                        sid = event.get("sessionId") or event.get(
+                            "summary", {}
+                        ).get("id")
+                        if sid is None:
+                            continue
+                        if sid not in accepted and event["type"] == "session":
+                            # 前一批結束後的最後一次摘要，連線仍由同一個人持有。
+                            assert prior.get(sid) == owner
+                            continue
+                        expected_owner, text = accepted[sid]
+                        assert expected_owner == owner
+                        if event["type"] in ("run_error", "run_stopped"):
+                            raise RuntimeError(
+                                f"未完成 {sid}：{capacity.snapshot()}"
+                            )
+                        if event["type"] == "text_delta":
+                            first.setdefault(
+                                sid, time.perf_counter() - released
+                            )
+                            replies[sid] = replies.get(sid, "") + event["text"]
+                        if event["type"] == "run_end":
+                            assert replies[sid] == text and sid not in finished
+                            finished[sid] = time.perf_counter() - released
+                            remaining -= 1
 
-            released = time.perf_counter()
-            release.set()
-            if service:
-                await asyncio.gather(
-                    *(
-                        poll(c, sid, text)
-                        for c, (sid, (_, text)) in zip(
-                            senders, accepted.items(), strict=False
+                async def poll(client, sid, text):
+                    while True:
+                        async with client.get(
+                            site.make_url("/api/v1/runs/" + sid)
+                        ) as reply:
+                            reply.raise_for_status()
+                            body = await reply.json()
+                        if body["status"] != "running":
+                            assert body == {
+                                "status": "done",
+                                "id": sid,
+                                "output": text,
+                            }
+                            finished[sid] = time.perf_counter() - released
+                            return
+                        await asyncio.sleep(0.05)
+
+                released = time.perf_counter()
+                release.set()
+                if service:
+                    await asyncio.gather(
+                        *(
+                            poll(c, sid, text)
+                            for c, (sid, (_, text)) in zip(
+                                senders, accepted.items(), strict=False
+                            )
                         )
                     )
+                else:
+                    await asyncio.gather(
+                        *(receive(i, s) for i, s in enumerate(streams))
+                    )
+                assert finished.keys() == accepted.keys()
+                await asyncio.sleep(0)
+                assert capacity.active == 0 and not capacity.slow_streams
+                prior.clear()
+                prior.update(
+                    {sid: owner for sid, (owner, _) in accepted.items()}
                 )
-            else:
-                await asyncio.gather(
-                    *(receive(i, s) for i, s in enumerate(streams))
+                assert entered == len(accepted) and peak <= capacity.total
+                assert calls == Counter(text for _, text in accepted.values())
+                assert not capacity.timeouts and not capacity.snapshot().get(
+                    "queued"
                 )
-            assert finished.keys() == accepted.keys()
-            print(
-                json.dumps(
-                    dict(
-                        agent="service"
-                        if service
-                        else "team"
-                        if team
-                        else "main",
-                        users=users,
-                        requests=requests,
-                        status=dict(statuses),
-                        peak=peak,
-                        classified=classified,
-                        models=dict(models),
-                        completed=len(finished),
-                        admissionP95Ms=p95(latency),
-                        batchToFirstP95Ms=p95(
-                            [released - started + t for t in first.values()]
-                        )
-                        if first
-                        else None,
-                        batchToEndP95Ms=p95(
-                            [released - started + t for t in finished.values()]
+                if expected_peak is not None and capacity.peak != expected_peak:
+                    raise RuntimeError(f"超過預期尖峰：{capacity.snapshot()}")
+                if classified and models != {"synthetic-local": len(accepted)}:
+                    raise RuntimeError(f"未依輸入等級派送：{models}")
+                print(
+                    json.dumps(
+                        dict(
+                            agent="service"
+                            if service
+                            else "team"
+                            if team
+                            else "main",
+                            batch=index,
+                            users=users,
+                            requests=requests,
+                            status=dict(statuses),
+                            peak=peak,
+                            queued=queued,
+                            delayMs=delay_ms,
+                            peakRuns=capacity.peak,
+                            classified=classified,
+                            models=dict(models),
+                            completed=len(finished),
+                            admissionP95Ms=p95(latency),
+                            batchToFirstP95Ms=p95(
+                                [released - started + t for t in first.values()]
+                            )
+                            if first
+                            else None,
+                            batchToEndP95Ms=p95(
+                                [
+                                    released - started + t
+                                    for t in finished.values()
+                                ]
+                            ),
+                            afterReleaseFirstP95Ms=p95(first.values())
+                            if first
+                            else None,
+                            afterReleaseEndP95Ms=p95(finished.values()),
                         ),
-                        afterReleaseFirstP95Ms=p95(first.values())
-                        if first
-                        else None,
-                        afterReleaseEndP95Ms=p95(finished.values()),
-                    ),
-                    sort_keys=True,
+                        sort_keys=True,
+                    )
                 )
-            )
+
+            for index in range(1, rounds + 1):
+                await burst(index)
             for stream in streams:
                 stream.close()
     finally:
@@ -318,6 +386,13 @@ if __name__ == "__main__":
     parser.add_argument("--users", type=int, default=100)
     parser.add_argument("--requests", type=int, default=100)
     parser.add_argument("--expect-accepted", type=int)
+    parser.add_argument("--expect-peak", type=int)
+    parser.add_argument(
+        "--rounds", type=int, default=1, help="同一程序及連線重複的批次數"
+    )
+    parser.add_argument(
+        "--delay-ms", type=int, default=0, help="每次合成推論額外等待的毫秒數"
+    )
     parser.add_argument(
         "--classified",
         action="store_true",
@@ -333,6 +408,10 @@ if __name__ == "__main__":
         "--team", action="store_true", help="以審核發布的團隊 Agent 測量"
     )
     args = parser.parse_args()
+    if args.rounds < 1:
+        parser.error("批次數必須大於零")
+    if args.delay_ms < 0:
+        parser.error("延遲不可為負數")
     if args.service:
         args.users = 1
     if not 1 <= args.users <= args.requests:
@@ -347,5 +426,8 @@ if __name__ == "__main__":
                 args.team,
                 args.service,
                 args.classified,
+                args.expect_peak,
+                args.delay_ms,
+                args.rounds,
             )
         )

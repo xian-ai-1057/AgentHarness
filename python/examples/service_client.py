@@ -46,6 +46,8 @@ async def run(base: str, token: str, text: str, request_id: str) -> str:
                 if response.status != 200:
                     raise RuntimeError(f"查詢失敗 HTTP {response.status}")
                 result = await response.json()
+        if result.get("code") == "queue_timeout":
+            raise TimeoutError("排隊逾時，尚未執行。原識別碼可查詢此終態。")
         if result["status"] != "done":
             raise RuntimeError(f"任務未完成，狀態為 {result['status']}")
         return result["output"]

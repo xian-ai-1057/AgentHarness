@@ -38,6 +38,21 @@ python benchmarks/chat.py --team --classified --requests 100 --expect-accepted 1
 python benchmarks/chat.py --team --classified --requests 500 --expect-accepted 100
 ```
 
+## 連續突發測試
+
+每批同時送出 500 筆，100 筆進入假模型、400 筆等待。先等本批受理完成及前 100 筆進入模型再放行，每次模擬推論另等 50 ms。重用同一服務與預先建立的連線，上一批完成後才開始下一批，逐批驗證回覆、身分、分級路由、尖峰及名額釋放。每列 P95 只代表該批。這項測試不涵蓋長時間持續到達、真實 GPU 或外部工具。
+
+```bash
+(
+  export HARNESS_MAX_RUNS=100 HARNESS_MAX_RUNS_PER_USER=5
+  export HARNESS_MAX_QUEUED_RUNS=400 HARNESS_MAX_QUEUED_PER_OWNER=5 HARNESS_QUEUE_TIMEOUT_SECONDS=30
+  python benchmarks/chat.py --team --classified --requests 500 --expect-accepted 500 --expect-peak 100 --delay-ms 50 --rounds 10
+  # 僅限隔離測試。讓單一應用占滿所有執行與等待名額。
+  export HARNESS_MAX_RUNS_PER_APP=100 HARNESS_MAX_QUEUED_PER_OWNER=400
+  python benchmarks/chat.py --service --classified --requests 500 --expect-accepted 500 --expect-peak 100 --delay-ms 50 --rounds 10
+)
+```
+
 ## 固定測試條件
 
 兩張 GPU 在同一台主機。先比較 vLLM 內建的兩個 Data Parallel 副本與單一 Tensor Parallel 雙卡模型，兩組輪流獨占相同的 GPU，不同時啟動。先確定單卡載入後可用 KV cache 足以容納目標工作量。FP8 權重量化不代表 KV cache 也採用 FP8。每次記錄 GPU、互連拓樸、驅動程式、映像 digest、vLLM 版本、模型 revision、量化方式、tokenizer、chat template、context、prefix caching 和啟動時公布的 KV cache 容量。

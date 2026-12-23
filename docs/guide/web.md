@@ -258,6 +258,22 @@ Python Web 在帳號模式開放團隊版本。可先用獨立測試專案建立
 
 草稿或版本狀態已變更時會回 409，請重新整理後再審核。聊天仍使用 `POST /api/sessions`，從 `GET /api/project` 的 `agents` 選取有 `team` 的項目，傳入其 `name` 作為 `agent`。
 
+### 排隊與取消 {#排隊}
+
+Python Web 預設同時執行 100 個回合，帳號模式每人 5 個，應用上限跟隨每人上限。透過 `HARNESS_MAX_RUNS`、`HARNESS_MAX_RUNS_PER_USER`、`HARNESS_MAX_RUNS_PER_APP` 調整。等候工具核准仍會占用執行名額。
+
+短時間流量集中時，可在啟動程序前設定下列環境變數。先量測推論和工具耗時，讓呼叫端的等待期限涵蓋排隊與執行。
+
+| 設定 | 預設值 | 用途 |
+|---|---|---|
+| `HARNESS_MAX_QUEUED_RUNS` | 0 | 全站等待筆數。0 代表滿載時直接拒絕 |
+| `HARNESS_MAX_QUEUED_PER_OWNER` | 5 | 每個帳號或應用的等待筆數，受全站上限限制 |
+| `HARNESS_QUEUE_TIMEOUT_SECONDS` | 30 | 等待執行名額的期限，不限制模型執行時間 |
+
+名額釋出時，依序選擇第一筆還有執行額度的身分，再檢查帳號、資料夾和 Agent 權限。可在對話中停止排隊。無法再受理時，個人或應用超額回 429，全站滿載回 503。管理者可在容量頁或 `GET /api/admin/capacity` 查看等待數 `queued`、尖峰 `peakQueued`、累計入列數 `enqueued` 與逾時次數 `queueTimeouts`。
+
+應用 API 受理後回 202，等待中可查到 `status=running` 與 `queued=true`。逾時回 `status=stopped` 和 `code=queue_timeout`。同一應用用相同請求識別碼重送相同內容只會查回原任務。佇列只存在單一程序記憶體，重啟後等待中的任務標為 `interrupted`，不會自動執行。確認業務仍需處理並核對先前結果後，才以新識別碼重新送出。多個程序不共用容量或佇列。
+
 ### 應用金鑰 {#應用金鑰}
 
 在「管理平台 → Agent → 應用金鑰」選擇發布版本、名稱和有效天數。金鑰只顯示一次，請保存在應用後端。應用以 Bearer 金鑰呼叫 `POST /api/v1/runs`，提供 `Idempotency-Key` 標頭和 JSON 文字欄位 `text`。以 `GET /api/v1/runs/{id}` 取得自己的結果，另有取消權限時可使用 `DELETE` 停止自己的任務。

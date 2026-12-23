@@ -84,7 +84,9 @@ export function Capacity() {
             <div className="box-row">
               <span>
                 {data.active >= data.maxRuns
-                  ? "已滿載，請稍後再送出"
+                  ? data.maxQueued && (data.queued ?? 0) < data.maxQueued
+                    ? "執行名額已滿，新請求將排隊"
+                    : "已滿載，請稍後再送出"
                   : `可再執行 ${data.maxRuns - data.active} 個對話`}
               </span>
               <span className="subtle">
@@ -93,29 +95,59 @@ export function Capacity() {
               </span>
             </div>
           </div>
+          {data.maxQueued !== undefined && (
+            <div className="box capacity-usage">
+              <div className="box-row">
+                <span>排隊中</span>
+                <span className="subtle">
+                  最長等待 {data.queueTimeoutSeconds} 秒
+                </span>
+              </div>
+              <strong>
+                {data.queued} / {data.maxQueued}
+              </strong>
+              <progress
+                aria-label="已使用的排隊名額"
+                max={data.maxQueued}
+                value={data.queued}
+              />
+              <span className="subtle">
+                每人或每個應用最多排 {data.maxQueuedPerOwner} 個 · 排隊尖峰{" "}
+                {data.peakQueued}
+              </span>
+            </div>
+          )}
           <div>
             <h3>啟動後累計</h3>
             <p className="lead">
-              等待工具核准的對話仍占用名額。超額的請求不會排隊。
+              等待工具核准仍占用執行名額。
+              {data.maxQueued
+                ? "排隊逾時或服務中斷後，系統不會自動重送。"
+                : "超額的請求不會排隊。"}
             </p>
           </div>
           <ul className="member-list" aria-label="啟動後累計">
             {(
               [
                 ["已受理回合", data.started],
+                ["曾經排隊", data.enqueued],
+                ["排隊逾時", data.queueTimeouts],
                 ["個人超額拒絕（429）", data.rejectedPerUser],
                 ["應用超額拒絕（429）", data.rejectedPerApp],
                 ["總量超額拒絕（503）", data.rejectedGlobal],
                 ["串流積壓斷線", data.slowStreams],
               ] as const
-            ).map(([label, value]) => (
-              <li className="member-row" key={label}>
-                <span className="grow">{label}</span>
-                <strong className="capacity-number">
-                  {value.toLocaleString("zh-TW")}
-                </strong>
-              </li>
-            ))}
+            ).map(
+              ([label, value]) =>
+                value !== undefined && (
+                  <li className="member-row" key={label}>
+                    <span className="grow">{label}</span>
+                    <strong className="capacity-number">
+                      {value.toLocaleString("zh-TW")}
+                    </strong>
+                  </li>
+                ),
+            )}
           </ul>
           <p className="help">
             若仍有名額但回覆緩慢，請另查模型端的排隊時間、首字延遲與工具執行時間。

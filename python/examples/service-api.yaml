@@ -28,7 +28,7 @@ paths:
                 text: { type: string, pattern: '\S' }
       responses:
         "202":
-          description: 已受理
+          description: 已受理，可能等待執行名額
           headers:
             Location: { schema: { type: string } }
           content:
@@ -87,6 +87,12 @@ components:
               incomplete,
               error,
             ]
+        queued:
+          type: boolean
+          description: 仍在排隊時回傳 true，status 維持 running，可查詢或依權限取消
+        code:
+          enum: [queue_timeout]
+          description: 排隊逾時，status 為 stopped，未派送給模型
         output: { type: string }
       if: { properties: { status: { const: done } } }
       then: { required: [output] }

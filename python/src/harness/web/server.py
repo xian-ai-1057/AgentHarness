@@ -1381,7 +1381,7 @@ def _service_routes(routes: web.RouteTableDef) -> None:
                 except BaseException:
                     ws.stop(user, sid)
                     raise
-                reply = _json({"id": sid, "status": "running"}, status=202)
+                reply = _json(ws.service_result(user, sid), status=202)
             else:
                 reply = _json(ws.service_result(user, sid))
             reply.headers["Location"] = "/api/v1/runs/" + sid

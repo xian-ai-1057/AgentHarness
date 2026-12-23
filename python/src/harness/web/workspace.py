@@ -260,6 +260,7 @@ class _State:
     mode: str | None = None
     approvals: dict[str, _Pending] = dataclasses.field(default_factory=dict)
     task: asyncio.Task | None = None
+    service_expiry: asyncio.TimerHandle | None = None
     queued_text: str | None = None
     # subagent 內部呼叫的工具，依上層 ask_<名稱> 呼叫的 id 分組。
     # subagent 的對話不存檔，這裡只保留到伺服器重新啟動。
@@ -308,6 +309,14 @@ class _State:
     routed_model: str | None = None
     # 這一輪的資料分級紀錄（沒有啟用時為 None）。
     tracker: classification_lib.Tracker | None = None
+
+    def set_service_expiry(self, expires: float) -> None:
+        assert self.task is not None
+        if self.service_expiry is not None:
+            self.service_expiry.cancel()
+        self.service_expiry = asyncio.get_running_loop().call_later(
+            max(0, expires - time.time()), self.task.cancel
+        )
 
     @property
     def session(self) -> sessions_lib.Session:
@@ -490,6 +499,12 @@ class Workspace:
             self.project.root.resolve()
         )
         return moved
+
+    def reschedule_service_expiry(self, app_id: str, expires: float) -> None:
+        """管理者指定新期限後，已受理與排隊中的任務一起更新。"""
+        for state in self._states.values():
+            if state.owner == app_id and state.task is not None:
+                state.set_service_expiry(expires)
 
     def stop_runs_of(self, user_id: str, notice: str) -> None:
         """停掉這個人所有正在執行的對話（帳號被停用或角色改變時）。
@@ -2451,7 +2466,9 @@ class Workspace:
             and state.task is not None
         ):
             await asyncio.wait([state.task], timeout=seconds)
-            if not self._live_active(user):
+            if self.services is None or not self.services.active(
+                user.id, user.key_version
+            ):
                 raise WebError(401, "應用授權已失效。")
         return self.service_result(user, sid)
 
@@ -3386,15 +3403,13 @@ class Workspace:
             state.activity = None
             state.compact_request = None
             raise
-        expiry = None
         if isinstance(user, services.ServiceUser):
-            expiry = asyncio.get_running_loop().call_later(
-                max(0, user.expires - time.time()), state.task.cancel
-            )
+            state.set_service_expiry(user.expires)
 
         def finished(task: asyncio.Task) -> None:
-            if expiry is not None:
-                expiry.cancel()
+            if state.service_expiry is not None:
+                state.service_expiry.cancel()
+                state.service_expiry = None
             self.capacity.finish(slot)
             # create_task 後立刻取消時，coroutine 連 finally 都不會進入。
             if state.task is task and task.cancelled():

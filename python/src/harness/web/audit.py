@@ -70,6 +70,7 @@ ACTIONS = {
     "knowledge.eval_run": "執行知識庫評測",
     "knowledge.eval_done": "知識庫評測完成",
     "service.issue": "簽發應用金鑰",
+    "service.rotate": "換發應用金鑰",
     "service.revoke": "撤銷應用金鑰",
     "service.run": "應用執行團隊 Agent",
     "service.cancel": "應用要求停止任務",

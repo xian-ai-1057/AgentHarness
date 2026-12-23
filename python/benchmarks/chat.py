@@ -90,6 +90,7 @@ async def run(
     delay_ms=0,
     rounds=1,
     drain=False,
+    rotate=False,
 ):
     (root / "agents").mkdir()
     config = "name: load\ndefaultAgent: main\n"
@@ -195,10 +196,52 @@ dataClassification:
             server._warm_up()
             prior = {}
 
-            if drain:
+            if drain or rotate:
                 admin = store.find_user("admin")
                 login = store.create_login(admin.id)
                 reviewer = {"Cookie": f"{server.COOKIE}={login}"}
+
+            async def rotate_and_replay(accepted):
+                async with http.get(
+                    site.make_url("/api/admin/apps"), headers=reviewer
+                ) as reply:
+                    reply.raise_for_status()
+                    [app_info] = (await reply.json())["apps"]
+                url = site.make_url(f"/api/admin/apps/{app_info['id']}/rotate")
+                async with http.post(
+                    url,
+                    headers=reviewer,
+                    json={"keyVersion": app_info["keyVersion"]},
+                ) as reply:
+                    reply.raise_for_status()
+                    updated = await reply.json()
+                assert updated["id"] == app_info["id"]
+                runs = site.make_url("/api/v1/runs")
+                async with senders[0].get(runs / next(iter(accepted))) as reply:
+                    assert reply.status == 401
+                for client in senders:
+                    client.headers["Authorization"] = (
+                        "Bearer " + updated["token"]
+                    )
+
+                async def replay(client, sid, text):
+                    async with client.post(
+                        runs,
+                        headers={"Idempotency-Key": text},
+                        json={"text": text},
+                    ) as reply:
+                        assert reply.status == 200
+                        body = await reply.json()
+                        assert body["id"] == sid and body["status"] == "running"
+
+                await asyncio.gather(
+                    *(
+                        replay(c, sid, text)
+                        for c, (sid, (_, text)) in zip(
+                            senders, accepted.items(), strict=False
+                        )
+                    )
+                )
 
             async def set_draining(enabled, active_count, waiting_count):
                 url = site.make_url("/api/admin/capacity")
@@ -338,6 +381,8 @@ dataClassification:
                 if drain:
                     await set_draining(True, active, queued)
                     await probe()
+                if rotate:
+                    await rotate_and_replay(accepted)
                 released = time.perf_counter()
                 release.set()
                 if service:
@@ -389,6 +434,7 @@ dataClassification:
                             queued=queued,
                             delayMs=delay_ms,
                             maintenanceProbes=2 if drain else 0,
+                            rotationReplays=len(accepted) if rotate else 0,
                             peakRuns=capacity.peak,
                             classified=classified,
                             models=dict(models),
@@ -444,6 +490,11 @@ if __name__ == "__main__":
         action="store_true",
         help="每批受理後暫停新回合，驗證清空再恢復受理",
     )
+    parser.add_argument(
+        "--rotate",
+        action="store_true",
+        help="每批受理後換發應用金鑰，驗證舊金鑰失效並以新金鑰重送已受理的請求",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--service",
@@ -458,6 +509,8 @@ if __name__ == "__main__":
         parser.error("批次數必須大於零")
     if args.delay_ms < 0:
         parser.error("延遲不可為負數")
+    if args.rotate and not args.service:
+        parser.error("--rotate 需搭配 --service")
     if args.service:
         args.users = 1
     if not 1 <= args.users <= args.requests:
@@ -476,5 +529,6 @@ if __name__ == "__main__":
                 args.delay_ms,
                 args.rounds,
                 args.drain,
+                args.rotate,
             )
         )

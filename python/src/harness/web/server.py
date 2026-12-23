@@ -25,6 +25,7 @@
     PUT    /api/admin/capacity           暫停或恢復受理（管理者）
     GET    /api/admin/apps               應用清單（管理者）
     POST   /api/admin/apps               簽發應用金鑰（管理者）
+    POST   /api/admin/apps/{id}/rotate   換發應用金鑰（管理者）
     DELETE /api/admin/apps/{id}          撤銷應用金鑰（管理者）
 
     POST   /api/auth/login               登入，{"username", "password"}
@@ -1388,16 +1389,32 @@ def _service_routes(routes: web.RouteTableDef) -> None:
         return _json({"apps": _service_store(request).list_apps()})
 
     @routes.post("/api/admin/apps")
+    @routes.post("/api/admin/apps/{app_id:svc_[0-9a-f]{32}}/rotate")
     async def issue(request: web.Request) -> web.Response:
-        body = await _body(request)
         _require_admin(request)
         store = _service_store(request)
-        actor = request.app[_ACCOUNTS].get_user(_user(request).id)
-        if not actor or actor.disabled or not actor.is_admin:
+        body = await _body(request)
+        actor = request.app[_ACCOUNTS].resolve_login(
+            request.cookies.get(COOKIE)
+        )
+        if not actor or actor.id != _user(request).id or not actor.is_admin:
             raise workspace_lib.WebError(403, "管理者權限已失效。")
-        with _account_errors():
-            result = store.issue(actor, body, client_address(request))
-        return _json(result, status=201)
+        app_id = request.match_info.get("app_id")
+        address = client_address(request)
+        try:
+            with _account_errors():
+                if app_id is None:
+                    return _json(store.issue(actor, body, address), status=201)
+                result = store.rotate(actor, app_id, body, address)
+        except sqlite3.Error as exc:
+            raise workspace_lib.WebError(
+                503, "無法更新應用金鑰，請重新整理後確認狀態。"
+            ) from exc
+        if "days" in body:
+            _ws(request).reschedule_service_expiry(
+                app_id, result["expiresAt"] / 1000
+            )
+        return _json(result)
 
     @routes.delete("/api/admin/apps/{app_id:svc_[0-9a-f]{32}}")
     async def revoke(request: web.Request) -> web.Response:
@@ -1440,7 +1457,7 @@ def _service_routes(routes: web.RouteTableDef) -> None:
             await ws.refresh_model_access(user)
         # 讀取內容及模型清單期間可能撤權。從這裡到寫入去重紀錄不可 await，
         # 確保同程序內第二個請求和背景任務都只能在交易結束後執行。
-        if not store.active(user.id):
+        if not store.active(user.id, user.key_version):
             raise workspace_lib.WebError(401, "應用授權已失效。")
         with _account_errors():
             sid = store.previous(user, key, text)
@@ -1491,7 +1508,12 @@ def _service_routes(routes: web.RouteTableDef) -> None:
         result = ws.service_result(user, sid)
         if result["status"] != "running":
             return _json(result)
-        _audit(request, "service.cancel", target=sid)
+        _audit(
+            request,
+            "service.cancel",
+            target=sid,
+            detail={"keyVersion": user.key_version},
+        )
         ws.stop(user, sid)
         return _json({"id": sid, "status": "cancelling"}, status=202)
 

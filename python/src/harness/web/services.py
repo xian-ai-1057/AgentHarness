@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS service_apps (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     token_hash TEXT UNIQUE NOT NULL,
+    key_version INTEGER NOT NULL DEFAULT 1,
     release_id TEXT NOT NULL,
     revision INTEGER NOT NULL,
     can_cancel INTEGER NOT NULL,
@@ -49,10 +50,17 @@ class ServiceUser(accounts.User):
     agent: str
     expires: float
     can_cancel: bool
+    key_version: int
 
 
 def _digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _days(value: Any) -> int:
+    if type(value) is not int or not 1 <= value <= 90:
+        raise accounts.AccountError("有效期限為 1 到 90 天。")
+    return value
 
 
 def _identity(row: sqlite3.Row) -> ServiceUser:
@@ -65,6 +73,7 @@ def _identity(row: sqlite3.Row) -> ServiceUser:
         agent=releases.PREFIX + row["release_id"],
         expires=row["expires"],
         can_cancel=bool(row["can_cancel"]),
+        key_version=row["key_version"],
     )
 
 
@@ -73,6 +82,15 @@ class ServiceStore:
         self.log = log
         with closing(self._connect()) as db:
             db.executescript(_SCHEMA)
+        with self._transaction() as db:
+            if not any(
+                row["name"] == "key_version"
+                for row in db.execute("PRAGMA table_info(service_apps)")
+            ):
+                db.execute(
+                    "ALTER TABLE service_apps ADD COLUMN "
+                    "key_version INTEGER NOT NULL DEFAULT 1"
+                )
 
     def _connect(self):
         db = sqlite3.connect(self.log.path, timeout=10, isolation_level=None)
@@ -87,7 +105,7 @@ class ServiceStore:
     ) -> dict[str, Any]:
         name = body.get("name")
         rid = body.get("releaseId")
-        days = body.get("days")
+        days = _days(body.get("days"))
         cancel = body.get("canCancel", False)
         if (
             not isinstance(name, str)
@@ -95,8 +113,6 @@ class ServiceStore:
             or not name.isprintable()
         ):
             raise accounts.AccountError("請填寫 1 到 64 個字的應用名稱。")
-        if type(days) is not int or not 1 <= days <= 90:
-            raise accounts.AccountError("有效期限為 1 到 90 天。")
         if not isinstance(rid, str) or not isinstance(cancel, bool):
             raise accounts.AccountError("請指定發布版本及取消權限。")
         app_id = PREFIX + uuid.uuid4().hex
@@ -139,12 +155,68 @@ class ServiceStore:
                 address=address,
                 detail={"release": rid, "days": days, "canCancel": cancel},
             )
-        return {"id": app_id, "token": token, "expiresAt": expires * 1000}
+        return {
+            "id": app_id,
+            "token": token,
+            "expiresAt": expires * 1000,
+            "keyVersion": 1,
+        }
+
+    def rotate(
+        self,
+        actor: accounts.User,
+        app_id: str,
+        body: dict[str, Any],
+        address: str,
+    ) -> dict[str, Any]:
+        """更換同一應用唯一的有效金鑰，與撤銷、下架及其他換發共用寫鎖。"""
+        version = body.get("keyVersion")
+        if (
+            type(version) is not int
+            or version < 1
+            or set(body) - {"keyVersion", "days"}
+        ):
+            raise accounts.AccountError(
+                "請提供目前的金鑰版本，可另指定有效天數。"
+            )
+        days = _days(body["days"]) if "days" in body else None
+        token = "ah_" + secrets.token_urlsafe(32)
+        with self._transaction() as db:
+            now = time.time()
+            row = db.execute(_LIVE + " AND a.id=?", (now, app_id)).fetchone()
+            if row is None or row["key_version"] != version:
+                raise accounts.AccountError(
+                    "應用已失效或金鑰已換發，請重新整理後再確認。", 409
+                )
+            expires = row["expires"] if days is None else now + days * 86400
+            db.execute(
+                "UPDATE service_apps SET token_hash=?, key_version=?, "
+                "expires=? WHERE id=?",
+                (_digest(token), version + 1, expires, app_id),
+            )
+            self.log.record_in(
+                db,
+                "service.rotate",
+                actor=actor,
+                target=app_id,
+                address=address,
+                detail={
+                    "keyVersion": version + 1,
+                    "days": days,
+                    "expiresAt": expires * 1000,
+                },
+            )
+        return {
+            "id": app_id,
+            "token": token,
+            "expiresAt": expires * 1000,
+            "keyVersion": version + 1,
+        }
 
     def list_apps(self) -> list[dict[str, Any]]:
         with closing(self._connect()) as db:
             rows = db.execute("""SELECT a.id,a.name,a.release_id,
-                a.can_cancel,a.expires,
+                a.can_cancel,a.expires,a.key_version,
                 a.revoked, r.status,r.revision=a.revision AS current,
                 g.id AS audience FROM service_apps a
                 LEFT JOIN agent_releases r ON r.id=a.release_id
@@ -157,6 +229,7 @@ class ServiceStore:
                 "name": r["name"],
                 "releaseId": r["release_id"],
                 "canCancel": bool(r["can_cancel"]),
+                "keyVersion": r["key_version"],
                 "expiresAt": r["expires"] * 1000,
                 "status": "revoked"
                 if r["revoked"]
@@ -201,13 +274,14 @@ class ServiceStore:
             ).fetchone()
         return _identity(row) if row else None
 
-    def active(self, app_id: str) -> bool:
+    def active(self, app_id: str, key_version: int | None = None) -> bool:
+        """已受理任務依應用授權繼續。HTTP 請求在等待後另核對原金鑰版本。"""
         with closing(self._connect()) as db:
-            return (
-                db.execute(
-                    _LIVE + " AND a.id=?", (time.time(), app_id)
-                ).fetchone()
-                is not None
+            row = db.execute(
+                _LIVE + " AND a.id=?", (time.time(), app_id)
+            ).fetchone()
+            return row is not None and (
+                key_version is None or row["key_version"] == key_version
             )
 
     def previous(self, user: ServiceUser, key: str, text: str) -> str | None:
@@ -230,7 +304,8 @@ class ServiceStore:
     ) -> None:
         with self._transaction() as db:
             if not db.execute(
-                _LIVE + " AND a.id=?", (time.time(), user.id)
+                _LIVE + " AND a.id=? AND a.key_version=?",
+                (time.time(), user.id, user.key_version),
             ).fetchone():
                 raise accounts.AccountError("應用授權已失效。", 401)
             try:
@@ -248,5 +323,5 @@ class ServiceStore:
                 actor=user,
                 target=sid,
                 address=address,
-                detail={"agent": user.agent},
+                detail={"agent": user.agent, "keyVersion": user.key_version},
             )

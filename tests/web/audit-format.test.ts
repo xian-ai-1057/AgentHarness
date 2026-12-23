@@ -55,6 +55,23 @@ describe("auditQuery", () => {
 });
 
 describe("describeDetail", () => {
+  it("應用換發顯示版本和有效期，舊任務仍能顯示", () => {
+    expect(
+      describeDetail(
+        entry("service.rotate", { keyVersion: 2, expiresAt: 0, days: null }),
+      ),
+    ).toBe(`金鑰版本 2 · 保留原期限 · ${formatTime(0)} 到期`);
+    expect(
+      describeDetail(
+        entry("service.rotate", { keyVersion: 3, expiresAt: 0, days: 7 }),
+      ),
+    ).toContain("重新計算 7 天");
+    expect(describeDetail(entry("service.run", { agent: "test" }))).toBe(
+      "test",
+    );
+    expect(describeDetail(entry("service.cancel", {}))).toBe("");
+  });
+
   it("成員的變更列出改之前與之後", () => {
     expect(
       describeDetail(

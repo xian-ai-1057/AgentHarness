@@ -207,6 +207,10 @@ class McpAdmin:
             ],
         }
 
+    def server_url(self, name: str) -> str | None:
+        server = self._servers.get(name)
+        return server.url if server else None
+
     def names(self) -> list[str]:
         return list(self._servers)
 

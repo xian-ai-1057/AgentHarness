@@ -597,3 +597,40 @@ async def test_interruption_after_read_before_result(site, monkeypatch, capsys):
             assert replay.status == 200
             assert await replay.json() == {"id": sid, "status": "interrupted"}
     assert len(calls) == len(s.model.requests) == 1
+
+
+async def test_release_tool_changes_do_not_reach_web_or_app(site):
+    import dataclasses
+
+    s = await site([conftest.text_response("ok") for _ in range(3)])
+    boss, alice, body = await setup(s)
+    app = await issue(boss, body)
+    ws = s.client.server.app[server._WORKSPACE]
+    files = ws.project.toolsets["files"]
+    read = next(t for t in files if t.name == "read_file")
+    ws.project.toolsets["files"] = [
+        dataclasses.replace(t, needs_approval=not t.needs_approval)
+        if t.name == "write_file"
+        else t
+        for t in files
+    ] + [dataclasses.replace(read, name="new_tool")]
+    response = await call(s.client, app)
+    assert response.status == 202
+    assert (await finish(s.client, app, (await response.json())["id"]))[
+        "status"
+    ] == "done"
+    _, project_info = await alice.api("GET", "/project")
+    team = next(a for a in project_info["agents"] if a.get("team"))
+    draft = next(a for a in project_info["agents"] if a.get("custom"))
+    for agent in (team, draft):
+        status, chat = await alice.api(
+            "POST", "/sessions", {"agent": agent["name"], "text": "問"}
+        )
+        assert status == 201
+        await alice.wait_idle(chat["id"])
+    for names in [tool_names(r) for r in s.model.requests[:2]] + [
+        team["tools"]
+    ]:
+        assert "read_file" in names
+        assert "new_tool" not in names and "write_file" not in names
+    assert {"new_tool", "write_file"} <= set(tool_names(s.model.requests[2]))

@@ -1318,6 +1318,15 @@ export interface ReleaseStatus {
 }
 
 export interface AgentRelease extends ReleaseStatus {
+  toolReview:
+    | {
+        source: string;
+        submitted: string[];
+        added: string[];
+        unavailable: string[];
+        missing: boolean;
+      }[]
+    | null;
   ownerId: string;
   publication: number;
   id: string;

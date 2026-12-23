@@ -4532,9 +4532,37 @@ class Workspace:
         if not self._live_admin(user):
             raise WebError(403, "只有管理者可以審核")
         return {
-            "releases": self._release_store().history(),
+            "releases": self._release_store().history(self._tool_manifest()),
             "groups": self.group_names(),
         }
+
+    def _tool_manifest(
+        self, item: user_agents_lib.UserAgent | None = None
+    ) -> releases.Manifest:
+        """送審只記所選來源。管理頁一次比對所有版本，共用同一份清單。"""
+        sets = self.project.toolsets
+        skills = self._available_skills()
+        result = {}
+        for name in item.toolsets if item else sets:
+            url = self.mcp.server_url(name)
+            result["toolset:" + name] = {
+                tool.name: releases.fingerprint(tool, url)
+                for tool in sets.get(name, [])
+            }
+        for name in item.skills if item else skills:
+            if name in skills:
+                result["skill:" + name] = {
+                    tool.name: releases.fingerprint(tool)
+                    for tool in skills[name][0].tools
+                }
+        return result
+
+    def _check_release(
+        self, user: accounts_lib.User, item: releases.Snapshot
+    ) -> None:
+        self._check_shared(user, item)
+        if item.manifest != self._tool_manifest(item):
+            raise WebError(409, "送審工具清單缺漏或已變更，請由作者重新送審。")
 
     def _check_shared(
         self, user: accounts_lib.User, item: user_agents_lib.UserAgent
@@ -4555,7 +4583,7 @@ class Workspace:
             raise WebError(409, "草稿已變更，請重新整理後再送審。")
         self._check_shared(user, item)
         with _user_agent_errors():
-            store.submit(user, item, address)
+            store.submit(user, item, address, self._tool_manifest(item))
         self._emit({"type": "project"}, user.id)
 
     def review_agent(
@@ -4573,7 +4601,7 @@ class Workspace:
                 rid,
                 body,
                 address,
-                lambda item: self._check_shared(user, item),
+                lambda item: self._check_release(user, item),
             )
         if withdrawn:
             for state in self._states.values():
@@ -4666,9 +4694,14 @@ class Workspace:
         """
         project = self.project
         tools: dict[str, tools_lib.Tool] = {}
+        snapshot = record if isinstance(record, releases.Snapshot) else None
         for set_name in record.toolsets:
+            url = self.mcp.server_url(set_name)
             for item in project.toolsets.get(set_name, []):
-                tools[item.name] = item
+                if snapshot is None or snapshot.allows(
+                    "toolset:" + set_name, item, url
+                ):
+                    tools[item.name] = item
         bases = [
             project.knowledge_bases[base_id]
             for base_id in record.knowledge_bases
@@ -4681,6 +4714,18 @@ class Workspace:
         chosen_skills = [
             available[name][0] for name in record.skills if name in available
         ]
+        if snapshot is not None:
+            chosen_skills = [
+                dataclasses.replace(
+                    skill,
+                    tools=[
+                        t
+                        for t in skill.tools
+                        if snapshot.allows("skill:" + skill.name, t)
+                    ],
+                )
+                for skill in chosen_skills
+            ]
         model = record.model
         if model is not None and model not in {
             item["name"] for item in self._model_options()

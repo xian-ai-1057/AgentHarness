@@ -1,6 +1,7 @@
 """團隊 Agent 的版本、審核與群組可見性。與帳號和稽核共用 SQLite 交易。"""
 
 import dataclasses
+import hashlib
 import json
 import sqlite3
 import time
@@ -9,8 +10,10 @@ from collections.abc import Callable
 from contextlib import closing
 from typing import Any
 
+from harness import tools
 from harness.web import accounts
 from harness.web import audit
+from harness.web import external_agents
 from harness.web import groups
 from harness.web.user_agents import UserAgent
 from harness.web.user_agents import UserAgentError
@@ -24,6 +27,7 @@ CREATE TABLE IF NOT EXISTS agent_releases (
     author TEXT NOT NULL,
     version INTEGER NOT NULL,
     snapshot TEXT NOT NULL,
+    tool_manifest TEXT,
     submitted REAL NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending',
     group_id TEXT,
@@ -54,11 +58,68 @@ def is_team(key: str | None) -> bool:
     return bool(key and key.startswith(PREFIX))
 
 
-def _snapshot(row: sqlite3.Row) -> UserAgent:
+# 工具組與技能可能同名。每一種來源分開核准，不把端點或憑證存進版本庫。
+Manifest = dict[str, dict[str, str]]
+
+
+def fingerprint(item: tools.Tool, url: str | None = None) -> str:
+    remote = item.func
+    endpoint = None
+    if isinstance(remote, external_agents.Remote):
+        endpoint = remote.endpoint.model_dump(
+            include={"url", "tool", "maxLevel", "resultLevel"}
+        )
+    contract = [
+        item.to_schema(),
+        item.needs_approval,
+        item.force_approval,
+        url,
+        endpoint,
+    ]
+    return hashlib.sha256(
+        json.dumps(contract, sort_keys=True).encode()
+    ).hexdigest()
+
+
+@dataclasses.dataclass(frozen=True)
+class Snapshot(UserAgent):
+    manifest: Manifest | None = None
+
+    def allows(
+        self, source: str, item: tools.Tool, url: str | None = None
+    ) -> bool:
+        digest = (self.manifest or {}).get(source, {}).get(item.name)
+        return digest is not None and digest == fingerprint(item, url)
+
+    def review(self, current: Manifest) -> list[dict[str, Any]] | None:
+        if self.manifest is None:
+            return None
+        result = []
+        for source, approved in self.manifest.items():
+            live = current.get(source, {})
+            result.append(
+                {
+                    "source": source,
+                    "submitted": sorted(approved),
+                    "missing": source not in current,
+                    "added": sorted(live.keys() - approved.keys()),
+                    "unavailable": sorted(
+                        n for n, d in approved.items() if live.get(n) != d
+                    ),
+                }
+            )
+        return result
+
+
+def _snapshot(row: sqlite3.Row) -> Snapshot:
     data = json.loads(row["snapshot"])
     for field in ("skills", "toolsets", "starters", "knowledge_bases"):
         data[field] = tuple(data[field])
-    return UserAgent(**data)
+    manifest = row["tool_manifest"]
+    # 無工具組與技能的舊版沒有相應的工具可擴權。
+    if manifest is None and not (data["toolsets"] or data["skills"]):
+        manifest = "{}"
+    return Snapshot(**data, manifest=json.loads(manifest) if manifest else None)
 
 
 def _published(row: sqlite3.Row) -> UserAgent:
@@ -83,6 +144,14 @@ class ReleaseStore:
         self.log = log
         with closing(self._connect()) as db:
             db.executescript(_SCHEMA)
+        with accounts._Transaction(self._connect()) as db:
+            if not any(
+                row["name"] == "tool_manifest"
+                for row in db.execute("PRAGMA table_info(agent_releases)")
+            ):
+                db.execute(
+                    "ALTER TABLE agent_releases ADD COLUMN tool_manifest TEXT"
+                )
 
     def _connect(self):
         db = sqlite3.connect(self.log.path, timeout=10, isolation_level=None)
@@ -126,30 +195,38 @@ class ReleaseStore:
                 )
         return result
 
-    def history(self) -> list[dict[str, Any]]:
+    def history(self, current: Manifest) -> list[dict[str, Any]]:
         query = """SELECT *,max(revision) OVER(PARTITION BY agent_id) AS current
             FROM agent_releases ORDER BY submitted DESC"""
         with closing(self._connect()) as db:
-            return [
-                {
-                    "id": row["id"],
-                    "agentId": row["agent_id"],
-                    "author": row["author"],
-                    "version": row["version"],
-                    "status": row["status"],
-                    "revision": row["current"],
-                    "publication": row["revision"],
-                    "groupId": row["group_id"],
-                    "submittedAt": row["submitted"] * 1000,
-                    "reviewer": row["reviewer"],
-                    "agent": _snapshot(row).info(),
-                    "ownerId": row["owner_id"],
-                }
-                for row in db.execute(query)
-            ]
+            results = []
+            for row in db.execute(query):
+                item = _snapshot(row)
+                results.append(
+                    {
+                        "id": row["id"],
+                        "agentId": row["agent_id"],
+                        "author": row["author"],
+                        "version": row["version"],
+                        "status": row["status"],
+                        "revision": row["current"],
+                        "publication": row["revision"],
+                        "groupId": row["group_id"],
+                        "submittedAt": row["submitted"] * 1000,
+                        "reviewer": row["reviewer"],
+                        "agent": item.info(),
+                        "toolReview": item.review(current),
+                        "ownerId": row["owner_id"],
+                    }
+                )
+            return results
 
     def submit(
-        self, user: accounts.User, item: UserAgent, address: str
+        self,
+        user: accounts.User,
+        item: UserAgent,
+        address: str,
+        manifest: Manifest,
     ) -> None:
         with accounts._Transaction(self._connect()) as db:
             if db.execute(
@@ -166,8 +243,8 @@ class ReleaseStore:
             rid = uuid.uuid4().hex
             db.execute(
                 """INSERT INTO agent_releases
-                (id,agent_id,owner_id,author,version,snapshot,submitted,revision)
-                VALUES (?,?,?,?,?,?,?,?)""",
+                (id,agent_id,owner_id,author,version,snapshot,submitted,revision,tool_manifest)
+                VALUES (?,?,?,?,?,?,?,?,?)""",
                 (
                     rid,
                     item.id,
@@ -177,6 +254,7 @@ class ReleaseStore:
                     json.dumps(dataclasses.asdict(item)),
                     time.time(),
                     _revision(db, item.id) + 1,
+                    json.dumps(manifest),
                 ),
             )
             self.log.record_in(
@@ -194,7 +272,7 @@ class ReleaseStore:
         rid: str,
         body: dict[str, Any],
         address: str,
-        validate: Callable[[UserAgent], None],
+        validate: Callable[[Snapshot], None],
     ) -> str | None:
         """同一草稿的所有版本共用 revision，以免舊畫面覆蓋別人剛發布的版本。"""
         action = body.get("action")

@@ -2402,6 +2402,23 @@ class Workspace:
             "replyModels": state.reply_models,
         }
 
+    async def wait_service_result(
+        self, user: services.ServiceUser, sid: str, seconds: int
+    ) -> dict[str, Any]:
+        """只等待本應用尚在執行的任務，查詢取消或逾時都不停止任務。"""
+        state = self._states.get(sid)
+        if (
+            seconds
+            and state is not None
+            and state.owner == user.id
+            and state.agent == user.agent
+            and state.task is not None
+        ):
+            await asyncio.wait([state.task], timeout=seconds)
+            if not self._live_active(user):
+                raise WebError(401, "應用授權已失效。")
+        return self.service_result(user, sid)
+
     def service_result(
         self, user: services.ServiceUser, sid: str
     ) -> dict[str, Any]:

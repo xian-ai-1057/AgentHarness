@@ -1395,9 +1395,16 @@ def _service_routes(routes: web.RouteTableDef) -> None:
 
     @routes.get(one, name="service-get")
     async def result(request: web.Request) -> web.Response:
+        values = request.query.getall("waitSeconds", ["0"])
+        if len(values) != 1 or not re.fullmatch(r"[0-9]|10", values[0]):
+            raise workspace_lib.WebError(
+                400, "waitSeconds 必須是 0 到 10 的整數。"
+            )
         return _json(
-            _ws(request).service_result(
-                _service_user(request), request.match_info["run_id"]
+            await _ws(request).wait_service_result(
+                _service_user(request),
+                request.match_info["run_id"],
+                int(values[0]),
             )
         )
 

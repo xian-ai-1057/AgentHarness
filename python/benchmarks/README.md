@@ -75,3 +75,25 @@ bash benchmarks/gemma-vllm.sh bench dp2
 接入同主機的 Python Web 時設定 `HARNESS_BASE_URL=http://127.0.0.1:8000/v1`、`HARNESS_MODEL=gemma-4-31b-fp8`，以秘密管理服務注入 `HARNESS_API_KEY`。保留既有模型分級與帳號授權。用多帳號驗證一般串流、RAG、MCP 工具、需要核准與拒絕的動作，以及超載後復原。另驗證不帶憑證無法呼叫模型。合成隨機 token 測試無法證明工具或引用品質。若兩組都達到實際服務門檻，再依完成吞吐量及尾延遲選擇部署組態。同機雙卡仍有單主機故障風險。
 
 參考 [Gemma 4 recipe](https://docs.vllm.ai/projects/recipes/en/stable/Google/Gemma4.html)、[Data Parallel](https://docs.vllm.ai/en/stable/serving/data_parallel_deployment/)、[bench serve](https://docs.vllm.ai/en/stable/cli/bench/serve/) 與 [vLLM 安全邊界](https://docs.vllm.ai/en/stable/usage/security/)。
+
+## 獨立 Web 程序的端到端測試
+
+`endpoint.py` 會建立臨時專案和帳號，啟動額外的 Python Web 程序，透過 API 送審、核准並建立團隊 Agent 和測試應用。使用實際模型串流，強制比對中台模型清單與輸入分級。只送合成的六位數字回傳題，不會讀取既有站台、實際帳戶或對話。關站後移除臨時專案，請另存輸出。負載端和 Web 程序仍共用同一台主機。
+
+先確認 `127.0.0.1` 指定埠是隔離測試用的 OpenAI 相容端點，提供 `/v1/models` 與 `/v1/chat/completions`。以秘密管理服務注入該端點專用的 `HARNESS_API_KEY`。在 python/ 執行，省略 `--run` 只預覽參數。模型代號填服務公開的名稱，預設為 `gemma-4-31b-fp8`。僅供隔離環境使用的測試上限如下。
+
+```bash
+# 先驗證各一筆，確認有足夠資源再逐步增加流量
+python benchmarks/endpoint.py --port 8000 --web 1 --api 1 --run
+(
+  export HARNESS_MAX_RUNS=100 HARNESS_MAX_RUNS_PER_APP=80
+  export HARNESS_MAX_QUEUED_RUNS=400 HARNESS_MAX_QUEUED_PER_OWNER=400
+  export HARNESS_QUEUE_TIMEOUT_SECONDS=60
+  python benchmarks/endpoint.py --web 100 --api 0 --timeout 180 --run
+  python benchmarks/endpoint.py --web 100 --api 400 --timeout 180 --run
+)
+```
+
+每個 Web 請求使用不同帳號和 SSE 連線。API 請求共用一個應用，透過最長等待 10 秒的 GET 取回結果。每次同批送出 1 到 500 筆，先建立連線，不重送失敗請求。單一應用有機會占滿整個等待佇列，正式站台需調低每個身分上限。預留足夠的檔案描述符，確認 Web、模型服務和測試程序均可開啟所需連線。
+
+逐入口回報 POST 狀態分布、任務結果與毫秒 P50、P95、P99。`admissionMs` 計算成功受理的時間，`firstMs` 計算收到 SSE 第一段文字的時間，API 無此數據。`endMs` 涵蓋有完整答案的請求，包含答錯數字。各指標從該筆開始送出時計算。拒絕、錯誤、回覆不符或超時會以非零代碼結束。需一起檢查結果分布、`capacity.peak`、等待數和逾時，並對照 vLLM 實際排程。送出 100 筆不保證有 100 筆同時推論。數字題只檢查傳輸、身分和短回答，長上下文、工具和 RAG 需另測。

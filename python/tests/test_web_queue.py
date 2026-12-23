@@ -219,3 +219,76 @@ async def test_cancel_after_promotion_before_resume(limits, monkeypatch):
     assert await cap.wait(aa)
     cap.finish(aa)
     assert cap.active == cap.snapshot()["queued"] == 0
+
+
+async def test_owner_rotation_preserves_each_queue(limits, monkeypatch):
+    monkeypatch.setenv("HARNESS_MAX_QUEUED_RUNS", "6")
+    monkeypatch.setenv("HARNESS_MAX_QUEUED_PER_OWNER", "4")
+    cap = RunCapacity(local=False)
+    first = cap.start("first", app=False)
+    a, b, c = [cap.start("app", app=True) for _ in range(3)]
+    alice = cap.start("alice", app=False)
+    bob = cap.start("bob", app=False)
+    cap.finish(first)
+    for slot in (a, alice, bob, b, c):
+        assert slot.ready.done()
+        assert await cap.wait(slot)
+        cap.finish(slot)
+    assert cap.active == cap.snapshot()["queued"] == 0
+
+
+@pytest.mark.parametrize("action", ["finish", "revoke", "abort", "timeout"])
+async def test_long_poll_only_observes_own_live_job(
+    site, limits, monkeypatch, action
+):
+    s = await site([conftest.text_response("ok")])
+    boss, _, body = await setup(s)
+    app = await issue(boss, body)
+    other = await issue(boss, body)
+    ws, gate, seen = await pause(s, monkeypatch)
+    sid = (await (await call(s.client, app, text="one")).json())["id"]
+    await wait_for_model(seen)
+    for invalid in ["11", "-1", "0.5", "1&waitSeconds=2"]:
+        assert (
+            await call(s.client, app, sid + "?waitSeconds=" + invalid)
+        ).status == 400
+    async with asyncio.timeout(3):
+        assert (
+            await call(s.client, other, sid + "?waitSeconds=10")
+        ).status == 404
+        if action == "timeout":
+            r = await call(s.client, app, sid + "?waitSeconds=1")
+            assert (await r.json())["status"] == "running"
+            assert ws.capacity.active == 1
+        else:
+            entered = asyncio.Event()
+            original = ws.wait_service_result
+
+            async def waiting(*args):
+                entered.set()
+                return await original(*args)
+
+            monkeypatch.setattr(ws, "wait_service_result", waiting)
+            task = asyncio.create_task(
+                call(s.client, app, sid + "?waitSeconds=10")
+            )
+            await entered.wait()
+            assert not task.done()
+            if action == "revoke":
+                assert (await boss.api("DELETE", "/admin/apps/" + app["id"]))[
+                    0
+                ] == 200
+                assert (await task).status == 401
+                return
+            if action == "abort":
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                assert ws.capacity.active == 1
+            else:
+                gate.set()
+                result = await (await task).json()
+                assert result == {"status": "done", "id": sid, "output": "ok"}
+        gate.set()
+        assert (await finish(s.client, app, sid))["status"] == "done"
+        assert seen == ["one"]

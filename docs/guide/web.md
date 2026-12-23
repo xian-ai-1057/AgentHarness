@@ -270,7 +270,7 @@ Python Web 預設同時執行 100 個回合，帳號模式每人 5 個，應用�
 | `HARNESS_MAX_QUEUED_PER_OWNER` | 5 | 每個帳號或應用的等待筆數，受全站上限限制 |
 | `HARNESS_QUEUE_TIMEOUT_SECONDS` | 30 | 等待執行名額的期限，不限制模型執行時間 |
 
-名額釋出時，依序選擇第一筆還有執行額度的身分，再檢查帳號、資料夾和 Agent 權限。可在對話中停止排隊。無法再受理時，個人或應用超額回 429，全站滿載回 503。管理者可在容量頁或 `GET /api/admin/capacity` 查看等待數 `queued`、尖峰 `peakQueued`、累計入列數 `enqueued` 與逾時次數 `queueTimeouts`。
+名額釋出時，有執行額度的帳號與應用輪流取得名額，同一身分依入列順序處理，再檢查帳號、資料夾和 Agent 權限。可在對話中停止排隊。無法再受理時，個人或應用超額回 429，全站滿載回 503。管理者可在容量頁或 `GET /api/admin/capacity` 查看等待數 `queued`、尖峰 `peakQueued`、累計入列數 `enqueued` 與逾時次數 `queueTimeouts`。
 
 應用 API 受理後回 202，等待中可查到 `status=running` 與 `queued=true`。逾時回 `status=stopped` 和 `code=queue_timeout`。同一應用用相同請求識別碼重送相同內容只會查回原任務。佇列只存在單一程序記憶體，重啟後等待中的任務標為 `interrupted`，不會自動執行。確認業務仍需處理並核對先前結果後，才以新識別碼重新送出。多個程序不共用容量或佇列。
 

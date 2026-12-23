@@ -3,6 +3,7 @@
 import asyncio
 import os
 from collections import Counter
+from collections import OrderedDict
 from dataclasses import dataclass
 
 
@@ -22,7 +23,7 @@ class Slot:
 
 
 class RunCapacity:
-    """等工具核准仍占用執行名額。選配短暫排隊，依入列順序找有額度的身分。"""
+    """等工具核准仍占用執行名額。選配短暫排隊，有額度的身分輪流取得名額，同一身分依序執行。"""
 
     def __init__(self, *, local: bool) -> None:
         self.total = _limit("HARNESS_MAX_RUNS", 100)
@@ -39,8 +40,8 @@ class RunCapacity:
             _limit("HARNESS_MAX_QUEUED_PER_OWNER", 5),
         )
         self.wait_seconds = _limit("HARNESS_QUEUE_TIMEOUT_SECONDS", 30)
-        self._waiting: dict[Slot, None] = {}
-        self._queued_by: Counter[str] = Counter()
+        self._waiting: OrderedDict[str, dict[Slot, None]] = OrderedDict()
+        self._queued = 0
         self.peak_queued = self.timeouts = self.enqueued = 0
         self.app_rejections = 0
         self._owners: Counter[str] = Counter()
@@ -56,16 +57,16 @@ class RunCapacity:
     def rejection(self, owner: str, *, app: bool = False) -> int | None:
         if self._available(Slot(owner, self.per_app if app else self.per_user)):
             return None
-        if self.active >= self.total and len(self._waiting) >= self.max_queued:
+        if self.active >= self.total and self._queued >= self.max_queued:
             self.global_rejections += 1
             return 503
-        if self._queued_by[owner] >= self.per_owner:
+        if len(self._waiting.get(owner, {})) >= self.per_owner:
             if app:
                 self.app_rejections += 1
             else:
                 self.user_rejections += 1
             return 429
-        if len(self._waiting) >= self.max_queued:
+        if self._queued >= self.max_queued:
             self.global_rejections += 1
             return 503
         return None
@@ -79,10 +80,10 @@ class RunCapacity:
             loop = asyncio.get_running_loop()
             slot.ready = loop.create_future()
             slot.deadline = loop.time() + self.wait_seconds
-            self._waiting[slot] = None
-            self._queued_by[owner] += 1
+            self._waiting.setdefault(owner, {})[slot] = None
+            self._queued += 1
             self.enqueued += 1
-            self.peak_queued = max(self.peak_queued, len(self._waiting))
+            self.peak_queued = max(self.peak_queued, self._queued)
         return slot
 
     def _activate(self, slot: Slot) -> None:
@@ -104,25 +105,33 @@ class RunCapacity:
         return False
 
     def _dequeue(self, slot: Slot) -> None:
-        del self._waiting[slot]
-        self._queued_by[slot.owner] -= 1
-        if not self._queued_by[slot.owner]:
-            del self._queued_by[slot.owner]
+        queue = self._waiting[slot.owner]
+        del queue[slot]
+        self._queued -= 1
+        if not queue:
+            del self._waiting[slot.owner]
 
     def finish(self, slot: Slot) -> None:
         # task 可能在第一次執行前、等候中或已取得名額但尚未醒來時被取消。
-        if slot in self._waiting:
+        if slot in self._waiting.get(slot.owner, {}):
             self._dequeue(slot)
             return
         self._owners[slot.owner] -= 1
         if not self._owners[slot.owner]:
             del self._owners[slot.owner]
         self.active -= 1
-        for other in self._waiting:
-            ready = other.ready
-            assert ready is not None
-            if not ready.done() and self._available(other):
+        # 同一個應用大量排隊時，其他身分不用等它整批執行完。
+        for owner, queue in self._waiting.items():
+            if self._owners[owner] >= next(iter(queue)).limit:
+                continue
+            for other in queue:
+                ready = other.ready
+                assert ready is not None
+                if ready.done():
+                    continue
                 self._dequeue(other)
+                if owner in self._waiting:
+                    self._waiting.move_to_end(owner)
                 self._activate(other)
                 ready.set_result(None)
                 return
@@ -145,7 +154,7 @@ class RunCapacity:
                 maxQueued=self.max_queued,
                 maxQueuedPerOwner=self.per_owner,
                 queueTimeoutSeconds=self.wait_seconds,
-                queued=len(self._waiting),
+                queued=self._queued,
                 peakQueued=self.peak_queued,
                 enqueued=self.enqueued,
                 queueTimeouts=self.timeouts,

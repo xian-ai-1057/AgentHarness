@@ -39,13 +39,17 @@ async def run(base: str, token: str, text: str, request_id: str) -> str:
                 delay = int(response.headers.get("Retry-After", "1"))
             await asyncio.sleep(max(delay, 2**attempt))
         while result["status"] == "running":
-            await asyncio.sleep(0.5)
             async with client.get(
-                url + "/" + result["id"], allow_redirects=False
+                url + "/" + result["id"],
+                params={"waitSeconds": "5"},
+                allow_redirects=False,
             ) as response:
                 if response.status != 200:
                     raise RuntimeError(f"查詢失敗 HTTP {response.status}")
                 result = await response.json()
+            # 舊站可能忽略 waitSeconds，避免立即重送。
+            if result["status"] == "running":
+                await asyncio.sleep(0.5)
         if result.get("code") == "queue_timeout":
             raise TimeoutError("排隊逾時，尚未執行。原識別碼可查詢此終態。")
         if result["status"] != "done":

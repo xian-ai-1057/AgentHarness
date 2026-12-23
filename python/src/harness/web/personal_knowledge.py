@@ -25,6 +25,7 @@ import time
 from collections.abc import AsyncIterator
 from typing import Any
 
+from harness import classification as classification_lib
 from harness import knowledge as knowledge_lib
 from harness import project as project_lib
 from harness.web import accounts as accounts_lib
@@ -387,10 +388,21 @@ class PersonalKnowledgeStore:
         檢索設定沿用 harness.yaml 的 knowledge 區塊；設定沒變時重複使用
         同一個物件，索引不必重新讀取。
         """
-        shared = _read_config(self.root).get("knowledge")
+        config = config_lib.read_config(self.root)
+        policy = classification_lib.load_policy(
+            config.get(classification_lib.CONFIG_KEY)
+        )
+        level = policy.personal_knowledge if policy else None
+        shared = config.get("knowledge")
         retrieval = shared if isinstance(shared, dict) else {}
         settings = tuple(retrieval.get(key) for key in _RETRIEVAL_KEYS)
-        signature = (base.name, base.description, base.chunking, settings)
+        signature = (
+            base.name,
+            base.description,
+            base.chunking,
+            settings,
+            policy,
+        )
         cached = self._loaded.get(base.id)
         if cached is not None and cached[0] == signature:
             return cached[1]
@@ -400,8 +412,11 @@ class PersonalKnowledgeStore:
             id=base.id,
             name=base.name,
             description=base.description,
+            classification=level,
             knowledge=knowledge_lib.Knowledge(
                 folder,
+                policy=policy,
+                level=level,
                 **project_lib.retrieval_options(retrieval, "knowledge"),
                 chunking=base.chunking,
                 cache_dir=self.root / CACHE_DIR / base.id,

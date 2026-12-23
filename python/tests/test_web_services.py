@@ -391,3 +391,22 @@ async def test_group_deletion_and_incomplete_answer(site):
     ] == 200
     assert (await call(s.client, app, opened["id"])).status == 401
     assert (await call(s.client, app, key="after-deletion")).status == 401
+
+
+async def test_service_input_floor_before_first_dispatch(site):
+    s = await site(
+        extra="""
+dataClassification:
+  inputLevel: confidential
+  defaultClearance: internal
+  models:
+    local-gemma: confidential
+  routeTo: local-gemma
+""",
+        script=[conftest.text_response("受限回覆")],
+    )
+    boss, _, body = await setup(s)
+    app = await issue(boss, body)
+    sid = (await (await call(s.client, app)).json())["id"]
+    assert (await finish(s.client, app, sid))["output"] == "受限回覆"
+    assert [r["model"] for r in s.model.requests] == ["local-gemma"]

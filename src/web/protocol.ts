@@ -843,6 +843,8 @@ export interface ClassificationSettings {
   levels: { id: string; name: string }[];
   /** 沒列在 models 的模型最高能處理的等級；null 表示不限制。 */
   defaultClearance: string | null;
+  /** 每次輸入在模型呼叫前套用的最低資料等級。 */
+  inputLevel: string | null;
   /** 每個模型最高能處理的等級。 */
   models: Record<string, string>;
   /** 資料超過模型等級時自動改用的模型。 */
@@ -855,6 +857,7 @@ export interface ClassificationSettings {
   knowledgeBases: Record<string, string>;
   /** 以下只在 GET 回傳：畫面用的選項。 */
   modelNames?: string[];
+  retrievalModels?: string[];
   toolsetNames?: string[];
   bases?: { id: string; name: string }[];
   personalEnabled?: boolean;

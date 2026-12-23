@@ -80,6 +80,7 @@ export function Classification() {
 
   const models = unique([
     ...(saved.modelNames ?? []),
+    ...(saved.retrievalModels ?? []),
     ...Object.keys(draft.models),
     ...(draft.routeTo ? [draft.routeTo] : []),
   ]);
@@ -174,15 +175,39 @@ export function Classification() {
                 }
               >
                 <option value="">挑第一個可以處理的模型</option>
-                {models.map((model) => (
-                  <option key={model} value={model}>
-                    {model}
-                  </option>
-                ))}
+                {models
+                  .filter(
+                    (name) =>
+                      !saved.retrievalModels?.includes(name) ||
+                      saved.modelNames?.includes(name) ||
+                      name === draft.routeTo,
+                  )
+                  .map((model) => (
+                    <option key={model} value={model}>
+                      {model}
+                    </option>
+                  ))}
               </select>
             </div>
           </div>
 
+          <div className="box">
+            <h3 className="kb-subheading">輸入最低等級</h3>
+            <p className="help">
+              從第一輪起套用到對話、應用 API
+              和題庫回答，包含傳給模型的附件內容。請一併設定「其他模型」的上限。
+            </p>
+            <div className="cls-row">
+              <span>所有輸入</span>
+              <LevelSelect
+                levels={draft.levels}
+                value={draft.inputLevel}
+                empty="未設定"
+                label="輸入最低等級"
+                onChange={(value) => edit({ inputLevel: value })}
+              />
+            </div>
+          </div>
           <div className="box">
             <h3 className="kb-subheading">資料來源的等級</h3>
             <p className="help">
@@ -382,6 +407,7 @@ function LevelSelect({
 function strip(settings: ClassificationSettings): ClassificationSettings {
   const {
     modelNames: _models,
+    retrievalModels: _retrieval,
     toolsetNames: _toolsets,
     bases: _bases,
     personalEnabled: _personal,
@@ -416,6 +442,7 @@ function dropMissing(
   return {
     levels,
     defaultClearance: keep(draft.defaultClearance),
+    inputLevel: keep(draft.inputLevel),
     personalKnowledge: keep(draft.personalKnowledge),
     models: filter(draft.models),
     toolsets: filter(draft.toolsets),

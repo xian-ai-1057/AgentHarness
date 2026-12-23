@@ -392,7 +392,6 @@ class Workspace:
         self.evals = eval_web.EvalRunner(
             eval_web.EvalStore.for_project(project.root),
             get_base=lambda base_id: self.project.knowledge_bases.get(base_id),
-            model_fn_for=self._eval_model_fn,
             on_finish=self._eval_finished,
         )
         # 評測結束時寫稽核紀錄（server 設定）。
@@ -1738,6 +1737,8 @@ class Workspace:
                 as_of=as_of,
                 all_versions=body.get("allVersions") is True,
             )
+        except classification_lib.ClassificationError as error:
+            raise WebError(403, str(error)) from error
         except Exception as error:
             raise WebError(502, f"搜尋失敗：{_describe(error)}") from error
         day = as_of or knowledge_lib.today()
@@ -1887,7 +1888,7 @@ class Workspace:
         self, user: accounts_lib.User, base_id: str, body: Any
     ) -> dict[str, Any]:
         """手動開始評測；body 可以有 answerModel（用模型評測回答）與 topK。"""
-        self._require_manager(user, base_id)
+        base = self._require_manager(user, base_id)
         body = body if isinstance(body, dict) else {}
         model = body.get("answerModel") or None
         if model is not None:
@@ -1902,6 +1903,7 @@ class Workspace:
                 "手動",
                 user.display_name or user.username,
                 answer_model=model,
+                model_fn=self._eval_model_fn(user, base) if model else None,
                 top_k=body.get("topK") or 5,
                 caller=self._caller(user, f"eval-{base_id}", "knowledge-eval"),
             )
@@ -1914,19 +1916,45 @@ class Workspace:
         with _eval_errors():
             return self.evals.store.run(base_id, run_id)
 
-    def _eval_model_fn(self, base: knowledge_lib.KnowledgeBase) -> llm.ModelFn:
-        """評測回答用的模型函式：知識庫有分級時，套用資料分級的規則。"""
+    def _eval_model_fn(
+        self, user: accounts_lib.User, base: knowledge_lib.KnowledgeBase
+    ) -> llm.ModelFn:
+        """回答和評分均重新確認維護權與模型範圍，設定中途改變則停止。"""
         policy = self.project.classification
-        if policy is None or not base.classification:
-            return self._model_fn
-        tracker = classification_lib.Tracker(policy)
-        tracker.note(base.classification, f"知識庫「{base.name}」")
-        return classification_lib.routed_model_fn(
-            self._model_fn,
-            tracker,
-            lambda: [item["name"] for item in self._model_options()],
-            subject="這次評測",
-        )
+        level = base.classification
+        model_fn = self._model_fn
+        if policy is not None:
+            tracker = classification_lib.Tracker(policy)
+            tracker.note(level, f"知識庫「{base.name}」")
+            model_fn = classification_lib.routed_model_fn(
+                model_fn,
+                tracker,
+                lambda: [
+                    item["name"]
+                    for item in self._model_options(self._access(user))
+                ],
+                subject="這次評測",
+                permitted=lambda: self._allowed_models(user),
+            )
+
+        def call(model, messages, tools, params):
+            current = self.project.knowledge_bases.get(base.id)
+            if (
+                current is None
+                or current.classification != level
+                or policy != self.project.classification
+                or base.id not in self._managed_bases(user)
+                or (
+                    policy is None
+                    and not self._access(user).allows("models", model)
+                )
+            ):
+                raise classification_lib.ClassificationError(
+                    "維護權限、模型或資料分級已變更，這次評測已經停止。"
+                )
+            return model_fn(model, messages, tools, params)
+
+        return call
 
     def _eval_finished(self, base_id: str, run: dict[str, Any]) -> None:
         if self.on_eval_finished is not None:
@@ -1936,6 +1964,17 @@ class Workspace:
         """管理平台的資料分級頁。"""
         info = classification_admin.describe(self.project)
         info["modelNames"] = [item["name"] for item in self._model_options()]
+        info["retrievalModels"] = sorted(
+            {
+                name
+                for base in self.project.knowledge_bases.values()
+                for name in (
+                    base.knowledge.embedding_model,
+                    base.knowledge.reranker,
+                )
+                if name
+            }
+        )
         info["toolsetNames"] = sorted(self.project.toolsets)
         info["bases"] = [
             {"id": base.id, "name": base.name}
@@ -1963,11 +2002,14 @@ class Workspace:
             state.tracker = None
             classification_lib.set_tracker(None)
             return self._model_fn
-        known = policy.rank(state.classification) >= 0
+        if state.classification and policy.rank(state.classification) < 0:
+            raise classification_lib.ClassificationError(
+                "原對話的資料等級已不存在，請先請管理者確認設定。"
+            )
         tracker = classification_lib.Tracker(
             policy,
-            level=state.classification if known else None,
-            sources=list(state.classification_sources) if known else [],
+            level=state.classification,
+            sources=list(state.classification_sources),
         )
         state.tracker = tracker
         classification_lib.set_tracker(tracker)
@@ -1984,7 +2026,11 @@ class Workspace:
             self._touch(state)
 
         return classification_lib.routed_model_fn(
-            self._model_fn, tracker, lambda: allowed, on_route
+            self._model_fn,
+            tracker,
+            lambda: allowed,
+            on_route,
+            permitted=lambda: self._allowed_models(user),
         )
 
     def _routed_compaction(
@@ -2010,7 +2056,12 @@ class Workspace:
             policy = tracker.policy
             if policy.allows(model, tracker.rank):
                 return model
-            return policy.pick(tracker.rank, allowed) or model
+            return (
+                policy.pick(
+                    tracker.rank, allowed, permitted=self._allowed_models(user)
+                )
+                or model
+            )
 
         return dataclasses.replace(settings, resolve_model=resolve)
 
@@ -2264,16 +2315,9 @@ class Workspace:
         """這個人自己的個人知識庫（功能關閉或帳號停用時沒有）。"""
         if not self.personal.limits().enabled or not self._live_active(user):
             return []
-        policy = self.project.classification
-        level = policy.personal_knowledge if policy is not None else None
-        bases = [
+        return [
             self.personal.knowledge_base(item)
             for item in self.personal.owned_by(user.id)
-        ]
-        if level is None:
-            return bases
-        return [
-            dataclasses.replace(base, classification=level) for base in bases
         ]
 
     def _chat_bases(

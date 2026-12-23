@@ -78,13 +78,26 @@ async def publish(site, http, store, author, *, app=False):
     return team["name"]
 
 
-async def run(root, users, requests, expected, team=False, service=False):
+async def run(
+    root, users, requests, expected, team=False, service=False, classified=False
+):
     (root / "agents").mkdir()
-    (root / "harness.yaml").write_text("name: load\ndefaultAgent: main\n")
+    config = "name: load\ndefaultAgent: main\n"
+    if classified:
+        config += """
+dataClassification:
+  inputLevel: confidential
+  defaultClearance: internal
+  models:
+    synthetic-local: confidential
+  routeTo: synthetic-local
+"""
+    (root / "harness.yaml").write_text(config)
     (root / "agents/main.md").write_text(
         "---\nname: main\nmodel: synthetic\ntools: []\n---\nEcho."
     )
     release = asyncio.Event()
+    models = Counter()
     entered = 0
     active = peak = 0
 
@@ -92,6 +105,7 @@ async def run(root, users, requests, expected, team=False, service=False):
         nonlocal entered, active, peak
         if team or service:
             assert "Team benchmark marker" in messages[0]["content"]
+        models[model] += 1
         entered += 1
         active += 1
         peak = max(peak, active)
@@ -197,6 +211,8 @@ async def run(root, users, requests, expected, team=False, service=False):
             while entered < len(accepted):
                 await asyncio.sleep(0.01)
             assert entered == len(accepted) and active == entered and active > 0
+            if classified and models != {"synthetic-local": len(accepted)}:
+                raise RuntimeError(f"未依輸入等級派送：{models}")
             finished = {}
             first = {}
             replies = {}
@@ -271,6 +287,8 @@ async def run(root, users, requests, expected, team=False, service=False):
                         requests=requests,
                         status=dict(statuses),
                         peak=peak,
+                        classified=classified,
+                        models=dict(models),
                         completed=len(finished),
                         admissionP95Ms=p95(latency),
                         afterReleaseFirstP95Ms=p95(first.values())
@@ -292,6 +310,11 @@ if __name__ == "__main__":
     parser.add_argument("--users", type=int, default=100)
     parser.add_argument("--requests", type=int, default=100)
     parser.add_argument("--expect-accepted", type=int)
+    parser.add_argument(
+        "--classified",
+        action="store_true",
+        help="設定輸入最低等級並驗證每次呼叫都改送核可模型",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--service",
@@ -315,5 +338,6 @@ if __name__ == "__main__":
                 args.expect_accepted,
                 args.team,
                 args.service,
+                args.classified,
             )
         )

@@ -43,6 +43,7 @@ import { Link } from "./Sidebar.tsx";
 import { ConfirmDialog } from "./shell/Dialog.tsx";
 import { Field } from "./shell/Field.tsx";
 import { showToast } from "./shell/toast.tsx";
+import { TeamDirectory } from "./TeamDirectory.tsx";
 
 /** 腳本要在沙盒裡執行的 skills（伺服器 user_agents.SANDBOX_SKILLS）。 */
 const SANDBOX_SKILLS = new Set(["xlsx", "docx", "pptx", "pdf"]);
@@ -116,7 +117,7 @@ export function AgentsView() {
 
   const mine = project.agents.filter((item) => item.custom);
   const provided = project.agents.filter(
-    (item) => !isUserAgent(item.name) || item.team,
+    (item) => !isUserAgent(item.name) || (item.team && !project.teamNextBefore),
   );
 
   return (
@@ -165,6 +166,23 @@ export function AgentsView() {
         )}
       </section>
 
+      {project.teamNextBefore && (
+        <section aria-labelledby="h-team" className="agents-section">
+          <h3 id="h-team" className="agents-heading">
+            團隊 Agent
+          </h3>
+          <TeamDirectory
+            project={project}
+            render={(items) => (
+              <ul className="agent-grid" aria-label="團隊 Agent">
+                {items.map((item) => (
+                  <AgentCard key={item.name} agent={item} project={project} />
+                ))}
+              </ul>
+            )}
+          />
+        </section>
+      )}
       {provided.length > 0 && (
         <section
           aria-labelledby="h-provided"
@@ -172,7 +190,9 @@ export function AgentsView() {
           style={{ animationDelay: "0.06s" }}
         >
           <h3 id="h-provided" className="agents-heading">
-            {project.features.teamAgents ? "公司與團隊" : "管理者提供的"}
+            {project.features.teamAgents && !project.teamNextBefore
+              ? "公司與團隊"
+              : "管理者提供的"}
             <span className="hint">{provided.length}</span>
           </h3>
           <ul className="agent-grid" aria-label="管理者提供的 Agent">

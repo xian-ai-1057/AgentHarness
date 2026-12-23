@@ -183,13 +183,36 @@ class ReleaseStore:
         db.row_factory = sqlite3.Row
         return db
 
-    def visible(self, user_id: str) -> list[UserAgent]:
+    def visible(
+        self,
+        user_id: str,
+        *,
+        limit: int | None = None,
+        before: str | None = None,
+        q: str = "",
+        name: str | None = None,
+    ) -> list[UserAgent]:
+        """先依發布狀態與成員資格篩選，再取頁面或指定版本。"""
+        query = _LIVE + _MEMBER
+        args = [groups.EVERYONE_ID, user_id]
+        if name is not None:
+            query += " AND r.id=?"
+            args.append(name[len(PREFIX) :])
+        if q:
+            query += " AND instr(lower(r.agent_name),lower(?))"
+            args.append(q)
+        if before is not None:
+            # 游標只用來定位。已下架仍可續查，不可用來取得該版內容。
+            query += """ AND (r.submitted,r.rowid) < (
+                SELECT submitted,rowid FROM agent_releases WHERE id=?
+            )"""
+            args.append(before)
+        query += " ORDER BY r.submitted DESC,r.rowid DESC LIMIT ?"
         with closing(self._connect()) as db:
             return [
                 _published(row)
                 for row in db.execute(
-                    _LIVE + _MEMBER + " ORDER BY r.submitted DESC",
-                    (groups.EVERYONE_ID, user_id),
+                    query, (*args, limit if limit is not None else -1)
                 )
             ]
 

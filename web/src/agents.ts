@@ -17,6 +17,10 @@ export function isUserAgent(name: string | undefined): boolean {
   return Boolean(name?.startsWith(USER_AGENT_PREFIX));
 }
 
+export function isTeamAgent(name?: string): boolean {
+  return !!name?.startsWith("user:team-");
+}
+
 /** agent 在畫面上的名稱。 */
 export function agentLabel(agent: AgentInfo): string {
   return agent.label ?? agent.name;
@@ -30,6 +34,7 @@ export function sessionAgentLabel(
   const found = project?.agents.find((item) => item.name === summary.agent);
   if (found) return agentLabel(found);
   if (summary.agentLabel) return summary.agentLabel;
+  if (isTeamAgent(summary.agent)) return "團隊 Agent";
   return isUserAgent(summary.agent) ? "已刪除的 Agent" : summary.agent;
 }
 
@@ -47,7 +52,7 @@ export function isDeletedAgent(
   project: ProjectInfo | undefined,
   agent: string | undefined,
 ): boolean {
-  if (!project || !isUserAgent(agent)) return false;
+  if (!project || !isUserAgent(agent) || isTeamAgent(agent)) return false;
   return !project.agents.some((item) => item.name === agent);
 }
 

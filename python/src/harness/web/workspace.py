@@ -522,7 +522,9 @@ class Workspace:
         """通知瀏覽器重新讀取專案資訊（例如 litellm 在背景載入完成後）。"""
         self._emit({"type": "project"})
 
-    def project_info(self, user: accounts_lib.User) -> dict[str, Any]:
+    def project_info(
+        self, user: accounts_lib.User, *, team_limit: int | None = None
+    ) -> dict[str, Any]:
         """專案資訊、agent、toolset、權限、模型設定與登入的人。
 
         成員看不到伺服器上的路徑與連線細節（環境變數名稱、端點網址、
@@ -535,6 +537,7 @@ class Workspace:
         models = self._model_options(access)
         bases = self._visible_bases(access)
         personal = self._personal_bases(user)
+        teams = self._team_page(user, hidden, models, access, bases, team_limit)
         info = {
             "name": project.name,
             "root": str(project.root) if user.is_admin else "",
@@ -553,6 +556,7 @@ class Workspace:
                     }
                     for name in agents
                 ),
+                *teams["agents"],
                 *self._own_agent_infos(user, hidden, models, access, bases),
             ],
             "knowledgeBases": [
@@ -650,6 +654,8 @@ class Workspace:
                 "connection": self._connection_info(),
             },
         }
+        if team_limit is not None and self._releases:
+            info["teamNextBefore"] = teams["nextBefore"]
         if not user.is_admin:
             info["model"] = self._member_model_info(info["model"])
         return info
@@ -4809,6 +4815,67 @@ class Workspace:
             skills=chosen_skills,
         )
 
+    def team_page(
+        self,
+        user: accounts_lib.User,
+        limit: int,
+        before: str | None,
+        q: str,
+        name: str | None,
+    ) -> dict[str, Any]:
+        self._release_store()
+        access = self._access(user)
+        return self._team_page(
+            user,
+            self._hidden_tools(user, access),
+            self._model_options(access),
+            access,
+            self._visible_bases(access),
+            limit,
+            before,
+            q,
+            name,
+        )
+
+    def _team_page(
+        self,
+        user: accounts_lib.User,
+        hidden: set[int],
+        models: list[dict[str, Any]],
+        access: groups_lib.Access,
+        bases: list[knowledge_lib.KnowledgeBase],
+        limit: int | None,
+        before: str | None = None,
+        q: str = "",
+        name: str | None = None,
+    ) -> dict[str, Any]:
+        """初次載入、搜尋與舊對話沿用相同的欄位和權限。"""
+        if self._releases is None:
+            return {"agents": [], "nextBefore": None}
+        rows = self._releases.visible(
+            user.id,
+            limit=None if limit is None else limit + 1,
+            before=before,
+            q=q,
+            name=name,
+        )
+        cursor = None
+        if limit is not None and len(rows) > limit:
+            rows.pop()
+            cursor = rows[-1].key.removeprefix(releases.PREFIX)
+        return {
+            "agents": [
+                {
+                    **self._agent_info(team.key, hidden, models, access, team),
+                    "label": team.name,
+                    "team": {"starters": list(team.starters)},
+                    "knowledge": self._agent_bases(team.key, bases, team),
+                }
+                for team in rows
+            ],
+            "nextBefore": cursor,
+        }
+
     def _own_agent_infos(
         self,
         user: accounts_lib.User,
@@ -4817,24 +4884,13 @@ class Workspace:
         access: groups_lib.Access,
         bases: list[knowledge_lib.KnowledgeBase],
     ) -> list[dict[str, Any]]:
-        """個人草稿和群組可見的版本，只回傳對話選單需要的欄位。"""
+        """個人草稿只回傳對話選單需要的欄位。"""
         if self._user_agents is None:
             return []
         found = []
         history = {}
         if self._releases:
             history = self._releases.statuses(user.id)
-            for team in self._releases.visible(user.id):
-                found.append(
-                    {
-                        **self._agent_info(
-                            team.key, hidden, models, access, team
-                        ),
-                        "label": team.name,
-                        "team": {"starters": list(team.starters)},
-                        "knowledge": self._agent_bases(team.key, bases, team),
-                    }
-                )
         for record in self._user_agents.owned_by(user.id):
             info = self._agent_info(record.key, hidden, models, access, record)
             found.append(

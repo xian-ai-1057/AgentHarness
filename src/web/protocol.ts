@@ -1085,6 +1085,11 @@ export interface PermissionSettings {
   deny: string[];
 }
 
+export interface TeamAgentPage {
+  agents: AgentInfo[];
+  nextBefore: string | null;
+}
+
 export interface ProjectInfo {
   name: string;
   root: string;
@@ -1092,6 +1097,8 @@ export interface ProjectInfo {
   runtime?: "typescript" | "python";
   defaultAgent: string;
   agents: AgentInfo[];
+  /** 只限團隊 Agent，非空時 agents 未包含完整的團隊清單。 */
+  teamNextBefore?: string | null;
   toolsets: ToolsetInfo[];
   permissions: PermissionSettings;
   /**

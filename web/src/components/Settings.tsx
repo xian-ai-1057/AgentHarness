@@ -141,7 +141,7 @@ function AgentSection({ project }: { project: ProjectInfo }) {
       </div>
       {/* 自己建立的 agent 在 Agent 頁（/agents）管理，這裡只列專案的。 */}
       {project.agents
-        .filter((agent) => !agent.custom)
+        .filter((agent) => !agent.custom && !agent.team)
         .map((agent) => (
           <div
             key={agent.name}

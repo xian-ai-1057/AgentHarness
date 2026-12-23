@@ -56,6 +56,7 @@ import type {
   SessionOptions,
   SessionSummary,
   SkillDetail,
+  TeamAgentPage,
   UploadedFile,
   UserAgentInfo,
   UserAgentInput,
@@ -145,7 +146,14 @@ export const api = {
   capacity: () => request<RunCapacity>("GET", "/admin/capacity"),
   setDraining: (draining: boolean, revision: string) =>
     request<RunCapacity>("PUT", "/admin/capacity", { draining, revision }),
-  project: () => request<ProjectInfo>("GET", "/project"),
+  project: () => request<ProjectInfo>("GET", "/project?teamLimit=25"),
+  teamAgents: (before: string | undefined, q: string) =>
+    request<TeamAgentPage>("GET", `/team-agents?${pageParams(before, q)}`),
+  teamAgent: (name: string) =>
+    request<TeamAgentPage>(
+      "GET",
+      `/team-agents?${new URLSearchParams({ name })}`,
+    ),
   sessions: () => request<SessionSummary[]>("GET", "/sessions"),
   session: (id: string) => request<SessionDetail>("GET", `/sessions/${id}`),
   createSession: (

@@ -75,13 +75,18 @@ export function useStore<T>(select: (current: State) => T): T {
   );
 }
 
+// 不讓較早送出的查詢覆蓋撤權或切換帳號後的清單。
+let projectRequest = 0;
+
 export async function refreshProject(): Promise<void> {
+  const request = ++projectRequest;
   try {
     const project = await api.project();
+    if (request !== projectRequest) return;
     setState((s) => ({ ...s, project, loadError: undefined }));
   } catch (error) {
     // 要登入時改顯示登入畫面（由 requireLogin 處理），不算載入失敗。
-    if (isUnauthorized(error)) return;
+    if (request !== projectRequest || isUnauthorized(error)) return;
     setState((s) => ({ ...s, loadError: (error as Error).message }));
   }
 }
@@ -91,6 +96,7 @@ export async function refreshProject(): Promise<void> {
  * 畫面。任何 API 回 401 時由 api.ts 呼叫。
  */
 export function requireLogin(localKey = false): void {
+  projectRequest++;
   if (state.needsLogin) return;
   setState((s) => ({
     ...s,

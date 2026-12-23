@@ -2,21 +2,26 @@ import { type ReactNode, useEffect, useState } from "react";
 
 type Cursor = { q: string; pages: string[] };
 
-export function useAdminPage<T extends { nextBefore: string | null }>(
+export function usePage<T extends { nextBefore: string | null }>(
   load: (before: string | undefined, q: string) => Promise<T>,
 ) {
   const [cursor, setCursor] = useState<Cursor>({ q: "", pages: [] });
-  const [data, setData] = useState<T>();
-  const [error, setError] = useState("");
+  const [result, setResult] = useState<{
+    load: typeof load;
+    cursor: Cursor;
+    data?: T;
+    error?: string;
+  }>();
   useEffect(() => {
     let cancelled = false;
     const timer = window.setTimeout(
       async () => {
         try {
           const result = await load(cursor.pages.at(-1), cursor.q);
-          if (!cancelled) setData(result);
+          if (!cancelled) setResult({ load, cursor, data: result });
         } catch (e) {
-          if (!cancelled) setError((e as Error).message);
+          if (!cancelled)
+            setResult({ load, cursor, error: (e as Error).message });
         }
       },
       cursor.q && !cursor.pages.length ? 200 : 0,
@@ -27,13 +32,13 @@ export function useAdminPage<T extends { nextBefore: string | null }>(
     };
   }, [cursor, load]);
   function navigate(next: Cursor) {
-    setData(undefined);
-    setError("");
     setCursor({ ...next });
   }
+  const current =
+    result?.load === load && result.cursor === cursor ? result : undefined;
   return {
-    data,
-    error,
+    data: current?.data,
+    error: current?.error,
     cursor,
     navigate,
     reload: () => navigate(cursor),
@@ -49,7 +54,7 @@ export function PageControls({
   disabled,
   onChange,
 }: {
-  page: ReturnType<typeof useAdminPage>;
+  page: ReturnType<typeof usePage>;
   label: string;
   search?: string;
   action?: ReactNode;

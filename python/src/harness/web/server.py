@@ -21,6 +21,7 @@
     POST   /api/v1/runs                  應用執行已發布的團隊版本
     GET    /api/v1/runs/{id}             應用查詢自己的任務
     DELETE /api/v1/runs/{id}             應用取消自己的任務
+    GET    /api/team-agents              可見的團隊版本（搜尋、分頁、指定版本）
     GET    /api/admin/capacity           對話容量與受理狀態（管理者）
     PUT    /api/admin/capacity           暫停或恢復受理（管理者）
     GET    /api/admin/apps               應用清單（管理者）
@@ -484,11 +485,33 @@ def _session_routes(routes: web.RouteTableDef) -> None:
 
     @routes.get("/api/project")
     async def get_project(request: web.Request) -> web.Response:
+        limit = _int_param(request, "teamLimit")
+        if "teamLimit" in request.query and (
+            limit is None
+            or not 1 <= limit <= 50
+            or len(request.query.getall("teamLimit")) != 1
+        ):
+            raise workspace_lib.WebError(400, "團隊 Agent 每頁限 1 到 50 筆。")
         # 模型選單只列模型中台允許這個人使用的模型（有快取，見 Workspace）。
         await _ws(request).refresh_model_access(_user(request))
-        info = _ws(request).project_info(_user(request))
+        info = _ws(request).project_info(_user(request), team_limit=limit)
         info["features"]["officePdf"] = request.app[_OFFICE].available
         return _json(info)
+
+    @routes.get("/api/team-agents")
+    async def team_agents(request: web.Request) -> web.Response:
+        limit, before, q = _page_params(request)
+        name = request.query.get("name")
+        if name is not None and (
+            len(request.query) != 1
+            or not re.fullmatch(releases.PREFIX + r"[0-9a-f]{32}", name)
+        ):
+            raise workspace_lib.WebError(
+                400, "指定團隊版本時只接受完整的 name。"
+            )
+        user = _user(request)
+        await _ws(request).refresh_model_access(user)
+        return _json(_ws(request).team_page(user, limit, before, q, name))
 
     # 限制同時掃描歷史的請求，讓其他對話與 SSE 能在批次間執行。
     scans = asyncio.Semaphore(4)
@@ -1382,7 +1405,7 @@ def _service_user(request: web.Request) -> services.ServiceUser:
     return user
 
 
-def _admin_page(
+def _page_params(
     request: web.Request, prefix: str = ""
 ) -> tuple[int, str | None, str]:
     params = request.query
@@ -1417,7 +1440,7 @@ def _service_routes(routes: web.RouteTableDef) -> None:
         store = _service_store(request)
         if not any(k in request.query for k in ("limit", "before", "q")):
             return _json({"apps": store.list_apps()})
-        limit, before, q = _admin_page(request, services.PREFIX)
+        limit, before, q = _page_params(request, services.PREFIX)
         rows = store.list_apps(limit + 1, before, q)
         return _json(
             {
@@ -1596,7 +1619,7 @@ def _user_agent_routes(routes: web.RouteTableDef) -> None:
         _require_admin(request)
         params = request.query
         view = params.get("view", "all")
-        limit, before, q = _admin_page(request)
+        limit, before, q = _page_params(request)
         if (view == "apps" and ("before" in params or "limit" in params)) or (
             view != "issuable" and "q" in params
         ):

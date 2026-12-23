@@ -4924,6 +4924,31 @@ button.skill-card:focus-visible {
   margin-bottom: 32px;
   overflow-wrap: anywhere;
 }
+.team-picker {
+  width: 480px;
+  padding: 20px;
+  max-height: 80dvh;
+}
+.team-picker li + li {
+  border-top: 1px solid var(--line);
+}
+.team-choice {
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-md);
+  color: inherit;
+  cursor: pointer;
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  padding: 12px;
+  overflow-wrap: anywhere;
+}
+.team-choice:hover,
+.team-choice:focus-visible {
+  background: var(--hover);
+}
 .catalog-actions {
   display: flex;
   gap: 8px;
@@ -4942,6 +4967,10 @@ button.skill-card:focus-visible {
 }
 .catalog-pages {
   align-items: center;
+}
+.team-picker .member-list,
+.agents-section .catalog-pages {
+  margin-top: 12px;
 }
 .issue-fields {
   display: grid;

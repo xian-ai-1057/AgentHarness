@@ -307,7 +307,9 @@ class TestEvaluation:
         model = conftest.FakeModel(
             [
                 conftest.text_response("滿一年七天 [1]。"),
-                conftest.text_response('{"pass": false, "reason": "天數不同"}'),
+                conftest.text_response(
+                    '{"pass": false, "supported": true, "reason": "天數不同"}'
+                ),
             ]
         )
         question = knowledge_eval.Question(

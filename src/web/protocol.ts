@@ -777,6 +777,9 @@ export interface KnowledgeEvalSummary {
   passRate: number | null;
   /** 有寫應該找到的文件的題目裡，找到的比例。 */
   hitRate: number | null;
+  /** 完成回答且進入引用檢查的題數及通過比例。舊報表沒有這兩欄。 */
+  citationCount?: number;
+  citationRate?: number | null;
   /** 第一個正確結果名次的倒數平均。 */
   mrr: number | null;
   topK: number;
@@ -789,6 +792,8 @@ export interface KnowledgeEvalResult {
   passed: boolean;
   rank: number | null;
   missing_keywords: string[];
+  citation_valid?: boolean | null;
+  supported?: boolean | null;
   hits: string[];
   answer: string | null;
   judge: string | null;

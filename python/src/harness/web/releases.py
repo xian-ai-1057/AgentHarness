@@ -40,12 +40,21 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_pending ON agent_releases(agent_id)
 CREATE UNIQUE INDEX IF NOT EXISTS one_published ON agent_releases(agent_id)
     WHERE status='published';
 CREATE INDEX IF NOT EXISTS releases_owner ON agent_releases(owner_id);
+CREATE INDEX IF NOT EXISTS releases_revision
+    ON agent_releases(agent_id, revision);
+CREATE INDEX IF NOT EXISTS releases_status ON agent_releases(status);
 """
 # 群組移除後立即失效。即使是管理者，執行也要屬於發布對象。
 _LIVE = """SELECT r.* FROM agent_releases r
     JOIN access_groups g ON g.id=r.group_id WHERE r.status='published'"""
 _MEMBER = """ AND (g.id=? OR EXISTS (SELECT 1 FROM group_members m
     WHERE m.group_id=g.id AND m.user_id=?))"""
+VIEWS = {
+    "all": ("pending", "published", "rejected", "retired"),
+    "pending": ("pending",),
+    "published": ("published",),
+    "history": ("rejected", "retired"),
+}
 _ACTIONS = {
     "approve": ("pending", "published"),
     "reject": ("pending", "rejected"),
@@ -195,12 +204,36 @@ class ReleaseStore:
                 )
         return result
 
-    def history(self, current: Manifest) -> list[dict[str, Any]]:
-        query = """SELECT *,max(revision) OVER(PARTITION BY agent_id) AS current
-            FROM agent_releases ORDER BY submitted DESC"""
+    def history(
+        self,
+        current: Manifest,
+        view: str = "all",
+        before: str | None = None,
+        limit: int = 25,
+    ) -> list[dict[str, Any]]:
+        # 先用小欄位選出本頁，再讀完整快照。跨頁仍依同一草稿的所有版本
+        # 取得最新 revision 與發布中的版本，避免過期畫面覆蓋新版。
+        states = VIEWS[view]
+        placeholders = ",".join("?" for _ in states)
+        cursor = ""
+        args: list[Any] = list(states)
+        if before is not None:
+            cursor = "AND rowid < (SELECT rowid FROM agent_releases WHERE id=?)"
+            args.append(before)
+        args.append(limit)
+        query = f"""SELECT r.*,
+            (SELECT max(revision) FROM agent_releases
+             WHERE agent_id=r.agent_id) AS current,
+            (SELECT version FROM agent_releases
+             WHERE agent_id=r.agent_id AND status='published') AS active
+            FROM agent_releases r WHERE r.rowid IN (
+                SELECT rowid FROM agent_releases
+                WHERE status IN ({placeholders}) {cursor}
+                ORDER BY rowid DESC LIMIT ?
+            ) ORDER BY r.rowid DESC"""
         with closing(self._connect()) as db:
             results = []
-            for row in db.execute(query):
+            for row in db.execute(query, args):
                 item = _snapshot(row)
                 results.append(
                     {
@@ -211,6 +244,7 @@ class ReleaseStore:
                         "status": row["status"],
                         "revision": row["current"],
                         "publication": row["revision"],
+                        "activeVersion": row["active"],
                         "groupId": row["group_id"],
                         "submittedAt": row["submitted"] * 1000,
                         "reviewer": row["reviewer"],

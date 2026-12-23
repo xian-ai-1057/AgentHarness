@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type {
   AgentRelease,
+  ReleaseCatalog,
   ReviewAction,
   ReviewQueue,
+  ReviewView,
 } from "../../../../src/web/protocol.ts";
 import { api } from "../../api.ts";
 import { refreshProject } from "../../store.ts";
@@ -27,26 +29,38 @@ const statuses = {
 
 export function TeamReleases({ userId }: { userId?: string }) {
   const [data, setData] = useState<ReviewQueue>();
+  const [catalog, setCatalog] = useState<ReleaseCatalog>();
   const [error, setError] = useState("");
-  const [tab, setTab] = useState<"pending" | "published" | "history" | "apps">(
-    "pending",
-  );
-  const load = useCallback(async () => {
-    try {
-      setData(await api.reviewQueue());
-      setError("");
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, []);
+  const [tab, setTab] = useState<ReviewView | "apps">("pending");
+  const [pages, setPages] = useState<string[]>([]);
+  function navigate(next: string[], view = tab) {
+    setError("");
+    setData(undefined);
+    setCatalog(undefined);
+    setTab(view);
+    setPages(next);
+  }
+  const load = () => navigate([]);
   useEffect(() => {
-    void load();
-  }, [load]);
-  const rows = data?.releases.filter((r) =>
-    tab === "history"
-      ? ["rejected", "retired"].includes(r.status)
-      : r.status === tab,
-  );
+    let cancelled = false;
+    async function fetchPage() {
+      try {
+        if (tab === "apps") {
+          const labels = await api.releaseCatalog();
+          if (!cancelled) setCatalog(labels);
+        } else {
+          const page = await api.reviewQueue(tab, pages.at(-1));
+          if (!cancelled) setData(page);
+        }
+      } catch (e) {
+        if (!cancelled) setError((e as Error).message);
+      }
+    }
+    void fetchPage();
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, pages]);
   return (
     <section aria-label="團隊 Agent" className="team-releases">
       <div className="members-head">
@@ -67,7 +81,7 @@ export function TeamReleases({ userId }: { userId?: string }) {
             type="button"
             aria-pressed={t === tab}
             className={`btn btn-sm ${tab === t ? "btn-accent" : "btn-outline"}`}
-            onClick={() => setTab(t)}
+            onClick={() => navigate([], t)}
           >
             {t === "apps"
               ? "應用金鑰"
@@ -82,30 +96,52 @@ export function TeamReleases({ userId }: { userId?: string }) {
           {error}
         </p>
       )}
-      {data && tab === "apps" && <ServiceApps queue={data} />}
-      {data &&
-        tab !== "apps" &&
-        rows &&
-        (rows.length ? (
-          <ul className="member-list">
-            {rows.map((r) => (
-              <ReviewRow
-                key={r.id + r.revision}
-                row={r}
-                groups={data.groups}
-                own={r.ownerId === userId}
-                active={data.releases.find(
-                  (a) => a.agentId === r.agentId && a.status === "published",
-                )}
-                reload={load}
-              />
-            ))}
-          </ul>
-        ) : (
-          <p className="subtle">
-            目前沒有{tab === "history" ? "歷史" : statuses[tab]}版本。
-          </p>
-        ))}
+      {!error && !data && !catalog && <p role="status">讀取中…</p>}
+      {catalog && tab === "apps" && <ServiceApps queue={catalog} />}
+      {data && tab !== "apps" && (
+        <>
+          {(pages.length > 0 || data.nextBefore) && (
+            <nav aria-label="版本分頁" className="agent-card-actions">
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                disabled={!pages.length}
+                onClick={() => navigate(pages.slice(0, -1))}
+              >
+                上一頁
+              </button>
+              <span className="member-meta">第 {pages.length + 1} 頁</span>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                disabled={!data.nextBefore}
+                onClick={() => {
+                  if (data.nextBefore) navigate([...pages, data.nextBefore]);
+                }}
+              >
+                下一頁
+              </button>
+            </nav>
+          )}
+          {data.releases.length ? (
+            <ul className="member-list">
+              {data.releases.map((r) => (
+                <ReviewRow
+                  key={r.id + r.revision}
+                  row={r}
+                  groups={data.groups}
+                  own={r.ownerId === userId}
+                  reload={load}
+                />
+              ))}
+            </ul>
+          ) : (
+            <p className="subtle">
+              目前沒有{tab === "history" ? "歷史" : statuses[tab]}版本。
+            </p>
+          )}
+        </>
+      )}
     </section>
   );
 }
@@ -114,14 +150,12 @@ function ReviewRow({
   row,
   groups,
   own,
-  active,
   reload,
 }: {
   row: AgentRelease;
   groups: Record<string, string>;
   own: boolean;
-  active?: AgentRelease;
-  reload: () => Promise<void>;
+  reload: () => void;
 }) {
   const [group, setGroup] = useState(row.groupId ?? "");
   const [action, setAction] = useState<ReviewAction>();
@@ -241,14 +275,15 @@ function ReviewRow({
             onConfirm={async () => {
               await api.reviewAgent(row.id, row.revision, action, group);
               showToast(`已${labels[action]}「${title}」`);
-              await Promise.all([reload(), refreshProject()]);
+              reload();
+              await refreshProject();
             }}
           >
             {action === "reject"
               ? "此版本將結束審核，作者可重新送審。"
               : action === "retire"
                 ? "執行中的對話將停止，舊對話只供查閱。相關應用金鑰將永久失效。"
-                : `發布給「${groups[group]}」。${active ? `將取代 v${active.version} 並停止該版執行中的對話，舊版金鑰將永久失效。` : ""}`}
+                : `發布給「${groups[group]}」。${row.activeVersion ? `將取代 v${row.activeVersion} 並停止該版執行中的對話，舊版金鑰將永久失效。` : ""}`}
           </ConfirmDialog>,
           document.body,
         )}

@@ -392,3 +392,50 @@ def test_remote_contract_covers_destination_but_not_operating_limits():
     assert releases.fingerprint(target, endpoint.url) != releases.fingerprint(
         target, "https://example.org/other"
     )
+
+
+async def test_review_pages_keep_current_revision_and_publication(site):
+    s = await site()
+    boss, alice, _ = await actors(s)
+    _, draft = await alice.api("POST", "/agents", LAWYER)
+    path = "/admin/releases"
+    for v in range(1, 6):
+        assert await submit(alice, draft) == 201
+        row = (await queue(boss))[0]
+        action = "approve" if v <= 2 else "reject"
+        assert await decide(boss, row, action, "everyone") == 200
+    assert await submit(alice, draft) == 201
+    _, pending = await boss.api("GET", path + "?view=pending")
+    [v6] = pending["releases"]
+    assert v6["version"] == 6 and v6["activeVersion"] == 2
+    assert pending["nextBefore"] is None
+    _, published = await boss.api("GET", path + "?view=published")
+    [active] = published["releases"]
+    assert active["version"] == 2
+    assert active["publication"] != active["revision"] == v6["revision"]
+    _, page = await boss.api("GET", path + "?view=history&limit=2")
+    assert [r["version"] for r in page["releases"]] == [5, 4]
+    cursor = page["nextBefore"]
+    assert cursor == page["releases"][-1]["id"]
+    assert await decide(boss, v6, "reject") == 200
+    _, older = await boss.api(
+        "GET", path + "?view=history&limit=2&before=" + cursor
+    )
+    assert [r["version"] for r in older["releases"]] == [3, 1]
+    assert older["nextBefore"] is None
+    retired = older["releases"][-1]
+    assert (
+        retired["activeVersion"] == 2 and retired["revision"] > v6["revision"]
+    )
+    assert await decide(boss, retired, "restore") == 200
+    for invalid in (
+        "limit=0",
+        "limit=51",
+        "limit=x",
+        "view=bad",
+        "before=xyz",
+        "view=apps&limit=5",
+        "limit=2&limit=3",
+    ):
+        assert (await boss.api("GET", path + "?" + invalid))[0] == 400
+    assert (await alice.api("GET", path + "?view=apps"))[0] == 403

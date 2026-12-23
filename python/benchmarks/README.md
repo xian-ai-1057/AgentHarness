@@ -1,0 +1,26 @@
+# 雙卡推論與 Agent 端到端驗收
+
+先跑 [Web 容量測試](../README.md#多人對話容量與壓測)，再到獨立 GPU 測試環境量測 vLLM。兩者不能相加當作端到端 P95。上線前需用真實的測試用 Agent 串接候選部署，確認權限、工具呼叫、長對話與取消行為。
+
+## 固定測試條件
+
+兩張 GPU 在同一台主機。先比較 vLLM 內建的兩個 Data Parallel 副本與單一 Tensor Parallel 雙卡模型，兩組輪流獨占相同的 GPU，不同時啟動。先確定單卡載入後可用 KV cache 足以容納目標工作量。FP8 權重量化不代表 KV cache 也採用 FP8。每次記錄 GPU、互連拓樸、驅動程式、映像 digest、vLLM 版本、模型 revision、量化方式、tokenizer、chat template、context、prefix caching 和啟動時公布的 KV cache 容量。
+
+使用核可、已預先下載的 Gemma 4 31B FP8 checkpoint。確認模型設定包含與實際權重相符的量化資訊，腳本不重新量化也不代選 checkpoint。將 `MODEL_DIR` 指向該目錄，`GEMMA_TEMPLATE` 指向與同版 vLLM 配套的 Gemma 4 tool chat template。先在隔離環境確認兩張可見的卡、套件和 CLI 參數相容。預設只印命令。
+
+```bash
+export MODEL_DIR=/models/gemma-4-31b-fp8
+export GEMMA_TEMPLATE=/opt/vllm/examples/tool_chat_template_gemma4.jinja
+bash benchmarks/gemma-vllm.sh serve dp2
+bash benchmarks/gemma-vllm.sh bench dp2
+```
+
+## 執行與判定
+
+在兩個終端機透過秘密管理服務注入同一個測試用 `VLLM_API_KEY`，設定核定的 `VLLM_VERSION`。將上述兩條命令分別加上 `--run`，等服務就緒再開始壓測。停止第一組，確認 GPU 釋放後換成 `tp2` 重跑。`bench` 的拓樸名稱只標記結果，實際拓樸須核對服務啟動紀錄。服務只綁定 loopback；API key 不能保護 vLLM 的所有管理端點，請勿將 8000 直接公開。容器部署須另設隔離網路與受控入口。
+
+先用 2048 輸入、256 輸出與 16384 context 做合成基準。再以 `INPUT_LEN`、`OUTPUT_LEN` 及 `MAX_MODEL_LEN` 代入真實流量的 P50 與 P95 長度，預留 chat template 與工具定義空間。以 `CONCURRENCY` 依序測 1、10、25、50、100，`REQUESTS=500` 表示總請求數，並非同時推論 500 次。測試集、暖機與版本固定，每組至少三次並保留所有失敗。結果預設保存在家目錄下的 agent-harness-bench。比較完成率、TTFT、TPOT、端到端延遲、輸出 tokens/s、等待佇列、KV cache 使用與 preemption。出現 OOM、持續排隊、錯誤率或延遲超出已約定門檻時，降低併發並重測。
+
+接入同主機的 Python Web 時設定 `HARNESS_BASE_URL=http://127.0.0.1:8000/v1`、`HARNESS_MODEL=gemma-4-31b-fp8`，以秘密管理服務注入 `HARNESS_API_KEY`。保留既有模型分級與帳號授權。用多帳號驗證一般串流、RAG、MCP 工具、需要核准與拒絕的動作，以及超載後復原。另驗證不帶憑證無法呼叫模型。合成隨機 token 測試無法證明工具或引用品質。若兩組都達到實際服務門檻，再依完成吞吐量及尾延遲選擇部署組態。同機雙卡仍有單主機故障風險。
+
+參考 [Gemma 4 recipe](https://docs.vllm.ai/projects/recipes/en/stable/Google/Gemma4.html)、[Data Parallel](https://docs.vllm.ai/en/stable/serving/data_parallel_deployment/)、[bench serve](https://docs.vllm.ai/en/stable/cli/bench/serve/) 與 [vLLM 安全邊界](https://docs.vllm.ai/en/stable/usage/security/)。

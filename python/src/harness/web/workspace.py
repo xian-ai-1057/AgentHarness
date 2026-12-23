@@ -2387,8 +2387,8 @@ class Workspace:
             if agent is None:
                 visible = self._visible_agents(access)
                 agent = visible[0] if visible else self.project.default_agent
-            self._require_agent(user, agent)
-            self._check_run_allowed(user, agent, access)
+            # 同步受理階段只讀一次版本，背景工作啟動時重新檢查權限。
+            own = self._check_run_allowed(user, agent, access, opening=True)
             # 先檢查選項，不合法時不會留下空的對話。
             chosen = self._checked_options(
                 user, options or {}, _default_options(), agent
@@ -2407,7 +2407,6 @@ class Workspace:
             self._check_capacity(user)
         else:
             state = self._create(user, agent, persist=False)
-            own = self._runnable_custom(user, agent)
             if own is not None:
                 state.agent_label = own.name
             state.category = category
@@ -4326,26 +4325,6 @@ class Workspace:
             found if found is not None and found.owner_id == user.id else None
         )
 
-    def _knows_agent(self, user: accounts_lib.User, name: str) -> bool:
-        """name 是專案的 agent，或這個人自己建立的 agent。"""
-        return (
-            name in self.project.agents
-            or self._runnable_custom(user, name) is not None
-        )
-
-    def _require_agent(self, user: accounts_lib.User, name: str) -> None:
-        """用來開新對話的 agent 必須存在。
-
-        Raises:
-            WebError: 自建的 agent 不存在或是別人的（一律 404，不透露
-                存不存在）；專案沒有這個 agent（400）。
-        """
-        if self._knows_agent(user, name):
-            return
-        if user_agents_lib.is_key(name):
-            raise WebError(404, "找不到這個 Agent，可能已經被刪除。")
-        raise WebError(400, f"沒有 {name} 這個 agent")
-
     def _agent_entry(self, name: str) -> agents_lib.Agent:
         """專案的 agent，或依目前設定組出來的自建 agent。
 
@@ -4516,28 +4495,32 @@ class Workspace:
         user: accounts_lib.User,
         agent: str,
         access: groups_lib.Access | None = None,
-    ) -> None:
-        """這個人能不能用這個 agent 開始一輪對話。
+        *,
+        opening: bool = False,
+    ) -> user_agents_lib.UserAgent | None:
+        """檢查本回合權限，回傳同一次查得的自建或團隊版本。
 
-        Raises:
-            WebError: 所屬群組沒有開放這個 agent，或沒有開放任何模型。
+        開新對話時，對不存在或沒有權限的私人與團隊版本一律回 404。
+        已有對話保留原本的錯誤說明，方便成員得知版本下架。
         """
         access = access or self._access(user)
+        record = None
         if user_agents_lib.is_key(agent):
-            if releases.is_team(agent) and not self._runnable_custom(
-                user, agent
-            ):
-                raise WebError(403, "版本已下架或你已不在發布群組內。")
-            if (
-                not releases.is_team(agent)
-                and self._own_agent(user, agent) is None
-            ):
+            record = self._runnable_custom(user, agent)
+            if record is None:
+                if opening:
+                    raise WebError(404, "找不到這個 Agent，可能已經被刪除。")
+                if releases.is_team(agent):
+                    raise WebError(403, "版本已下架或你已不在發布群組內。")
                 raise WebError(400, "這個 Agent 已經刪除了，請開一段新的對話。")
+        elif agent not in self.project.agents:
+            raise WebError(400, f"沒有 {agent} 這個 agent")
         elif not access.allows("agents", agent):
             raise WebError(
                 403, f"管理者沒有開放 {agent} 給你使用，請聯絡管理者。"
             )
         self._usable_model(access, None)
+        return record
 
     def _agent_info(
         self,
@@ -4805,10 +4788,13 @@ class Workspace:
         skills。
         """
         if releases.is_team(state.agent):
-            self._check_run_allowed(
+            shared = self._check_run_allowed(
                 state.run_user or accounts_lib.LOCAL_USER, state.agent
             )
-        active = self._active_agent(state)
+            assert shared is not None
+            active = self._build_user_agent(shared)
+        else:
+            active = self._active_agent(state)
         agent = self._with_options(
             state, active, self._run_model(state, active), {}
         )
@@ -5209,7 +5195,7 @@ class Workspace:
     def _create(
         self, user: accounts_lib.User, agent: str, *, persist: bool = True
     ) -> _State:
-        self._require_agent(user, agent)
+        """建立已由 _check_run_allowed 驗證的對話。"""
         session = sessions_lib.create(self._sessions_dir(user.id))
         state = self._track(session, agent, _now(), user.id)
         if persist:

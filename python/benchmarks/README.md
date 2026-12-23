@@ -2,6 +2,18 @@
 
 先跑 [Web 容量測試](../README.md#多人對話容量與壓測)，再到獨立 GPU 測試環境量測 vLLM。兩者不能相加當作端到端 P95。上線前需用真實的測試用 Agent 串接候選部署，確認權限、工具呼叫、長對話與取消行為。
 
+## 團隊版本負載
+
+在 `python/` 使用下列指令。加上 `--team` 會以臨時帳號透過 Web API 送審、由另一位管理者發布，再用 100 個不同成員呼叫同一版本。確認模型收到已核可的指示，回覆只送給各自的擁有者。移除該參數可測一般專案 Agent。
+
+```bash
+export HARNESS_MAX_RUNS=100 HARNESS_MAX_RUNS_PER_USER=5
+python benchmarks/chat.py --team --requests 100 --expect-accepted 100
+python benchmarks/chat.py --team --requests 500 --expect-accepted 100
+```
+
+測量開始前先建立連線及發布版本。受理延遲包含被拒絕的請求，另列狀態碼與完成數。假模型等所有已受理的呼叫進入後才同時釋放。此測試只涵蓋 Web、授權與串流開銷，未計入真實推論或冷連線建立時間。
+
 ## 固定測試條件
 
 兩張 GPU 在同一台主機。先比較 vLLM 內建的兩個 Data Parallel 副本與單一 Tensor Parallel 雙卡模型，兩組輪流獨占相同的 GPU，不同時啟動。先確定單卡載入後可用 KV cache 足以容納目標工作量。FP8 權重量化不代表 KV cache 也採用 FP8。每次記錄 GPU、互連拓樸、驅動程式、映像 digest、vLLM 版本、模型 revision、量化方式、tokenizer、chat template、context、prefix caching 和啟動時公布的 KV cache 容量。

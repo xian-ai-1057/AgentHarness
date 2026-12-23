@@ -24,7 +24,48 @@ def p95(values):
     return round(1000 * sorted(values)[math.ceil(len(values) * 0.95) - 1], 1)
 
 
-async def run(root, users, requests, expected):
+async def publish(site, http, store, author):
+    """用真實 HTTP 路由建立、送審與發布，準備時間不列入受理延遲。"""
+    admin = store.find_user("admin")
+    reviewer = {"Cookie": f"{server.COOKIE}={store.create_login(admin.id)}"}
+
+    async def call(headers, path, data=None):
+        async with http.request(
+            "GET" if data is None else "POST",
+            site.make_url("/api/" + path),
+            headers=headers,
+            json=data,
+        ) as response:
+            response.raise_for_status()
+            return await response.json()
+
+    draft = await call(
+        author,
+        "agents",
+        {"name": "團隊測試", "instructions": "Team benchmark marker"},
+    )
+    await call(
+        author,
+        f"agents/{draft['id']}/submit",
+        {"updatedAt": draft["updatedAt"]},
+    )
+    [item] = (await call(reviewer, "admin/releases"))["releases"]
+    await call(
+        reviewer,
+        f"admin/releases/{item['id']}",
+        {
+            "revision": item["revision"],
+            "action": "approve",
+            "groupId": "everyone",
+        },
+    )
+    [team] = [
+        a for a in (await call(author, "project"))["agents"] if a.get("team")
+    ]
+    return team["name"]
+
+
+async def run(root, users, requests, expected, team=False):
     (root / "agents").mkdir()
     (root / "harness.yaml").write_text("name: load\ndefaultAgent: main\n")
     (root / "agents/main.md").write_text(
@@ -36,6 +77,8 @@ async def run(root, users, requests, expected):
 
     async def model(model, messages, tools, params):
         nonlocal entered, active, peak
+        if team:
+            assert "Team benchmark marker" in messages[0]["content"]
         entered += 1
         active += 1
         peak = max(peak, active)
@@ -74,6 +117,9 @@ async def run(root, users, requests, expected):
             ) as http,
             asyncio.timeout(90),
         ):
+            agent = (
+                await publish(site, http, store, headers[0]) if team else None
+            )
             streams = await asyncio.gather(
                 *(
                     http.get(site.make_url("/api/events"), headers=h)
@@ -110,12 +156,14 @@ async def run(root, users, requests, expected):
                 text = f"request-{i:05}"
                 async with senders[i].post(
                     site.make_url("/api/sessions"),
-                    json={"text": text},
+                    json={"text": text, **({"agent": agent} if team else {})},
                 ) as response:
                     body = await response.json()
                     latency.append(time.perf_counter() - started)
                     statuses[response.status] += 1
                     if response.status == 201:
+                        if team:
+                            assert body["agent"] == agent
                         accepted[body["id"]] = (owner, text)
                     elif response.status not in (429, 503):
                         raise RuntimeError((response.status, body))
@@ -165,6 +213,7 @@ async def run(root, users, requests, expected):
             print(
                 json.dumps(
                     dict(
+                        agent="team" if team else "main",
                         users=users,
                         requests=requests,
                         status=dict(statuses),
@@ -188,10 +237,19 @@ if __name__ == "__main__":
     parser.add_argument("--users", type=int, default=100)
     parser.add_argument("--requests", type=int, default=100)
     parser.add_argument("--expect-accepted", type=int)
+    parser.add_argument(
+        "--team", action="store_true", help="以審核發布的團隊 Agent 測量"
+    )
     args = parser.parse_args()
     if not 1 <= args.users <= args.requests:
         parser.error("需要 1 <= users <= requests")
     with tempfile.TemporaryDirectory() as temp:
         asyncio.run(
-            run(Path(temp), args.users, args.requests, args.expect_accepted)
+            run(
+                Path(temp),
+                args.users,
+                args.requests,
+                args.expect_accepted,
+                args.team,
+            )
         )

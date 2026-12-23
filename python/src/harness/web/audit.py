@@ -50,6 +50,7 @@ ACTIONS = {
     "mcp.create": "掛載 MCP 伺服器",
     "mcp.update": "修改 MCP 伺服器",
     "mcp.delete": "拿掉 MCP 伺服器",
+    "settings.recovery": "還原後撤銷登入與應用金鑰",
     "settings.permissions": "修改權限設定",
     "settings.model": "修改預設模型",
     "settings.connection": "修改模型連線",

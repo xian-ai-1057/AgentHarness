@@ -253,3 +253,76 @@ class TestWebStartup:
         db.close()
         assert cli.main(["web", "-p", str(root), "--host", "0.0.0.0"]) == 1
         assert "pyharness data restore" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad", ["file", "database", "manifest", "audit"])
+def test_incomplete_or_unauditable_restore_leaves_current_db(
+    root, bad, monkeypatch
+):
+    datastore.prepare(root)
+    snapshot = datastore.create_snapshot(root)
+    _add_user(root, "bob")
+    if bad == "file":
+        (snapshot.path / "files/harness.yaml").unlink()
+    elif bad == "database":
+        (snapshot.path / "db/harness.db").unlink()
+    elif bad == "manifest":
+        (snapshot.path / "manifest.json").write_text("[]")
+    else:
+
+        def full(*args, **kwargs):
+            raise sqlite3.OperationalError("no space")
+
+        monkeypatch.setattr(datastore.audit_lib.AuditLog, "record_in", full)
+    assert cli.main(["data", "restore", snapshot.name, "-p", str(root)]) == 1
+    assert _usernames(root) == ["bob"]
+    datastore.prepare(root)
+
+
+def test_partial_restore_blocks_web_until_successful_retry(root, monkeypatch):
+    datastore.prepare(root)
+    snapshot = datastore.create_snapshot(root)
+    _add_user(root, "bob")
+
+    def fail(*args, **kwargs):
+        raise OSError("disk error")
+
+    with monkeypatch.context() as m:
+        m.setattr(datastore, "_restore_database", fail)
+        with pytest.raises(OSError, match="disk error"):
+            datastore.restore(root, snapshot.name)
+    with pytest.raises(datastore.DataError, match="還原未完成"):
+        datastore.prepare(root)
+    datastore.restore(root, snapshot.name)
+    datastore.prepare(root)
+    assert _usernames(root) == []
+
+
+def test_volume_invalidation_requires_real_database_and_audit(
+    root, monkeypatch
+):
+    cmd = ["data", "invalidate-access", "-p", str(root)]
+    assert cli.main(cmd) == 1
+    assert not (root / accounts_lib.DB_FILE).exists()
+    datastore.prepare(root)
+    store = accounts_lib.AccountStore.for_project(root)
+    user, _ = store.create_user("alice")
+    token = store.create_login(user.id)
+
+    def fail(*args, **kwargs):
+        raise sqlite3.OperationalError("disk error")
+
+    with monkeypatch.context() as m:
+        m.setattr(datastore.audit_lib.AuditLog, "record_in", fail)
+        assert cli.main(cmd) == 1
+        assert store.resolve_login(token) is not None
+    assert cli.main(cmd) == 0
+    assert store.resolve_login(token) is None
+
+
+def test_restore_config_before_first_web_start(root):
+    snapshot = datastore.create_snapshot(root)
+    before = (root / "harness.yaml").read_bytes()
+    (root / "harness.yaml").write_text("broken: [")
+    datastore.restore(root, snapshot.name)
+    assert (root / "harness.yaml").read_bytes() == before

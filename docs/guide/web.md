@@ -264,6 +264,8 @@ Python Web 在帳號模式開放團隊版本。可先用獨立測試專案建立
 
 每個金鑰只綁定一次發布，工具與知識庫受發布群組限制。需要人工核准的工具會被拒絕。撤銷會停止該應用執行中的任務。換版或復原後，請重新簽發金鑰。專案內的 `python/examples/service-api.yaml` 提供 API 契約，`python/examples/service_client.py` 示範呼叫、重試與查詢。
 
+去重範圍限同一應用身分。資料還原或換發金鑰後，先依[資料還原與對帳](/guide/deploy#資料還原)核對未決任務，避免重複執行工具。
+
 ## 模型中台（LiteLLM） <span class="badge-py">Python 版</span> {#模型中台}
 
 模型連到 [LiteLLM Proxy](/guide/model#用-litellm-proxy-接任何模型) 這類模型中台時（設定了 `HARNESS_BASE_URL`），額度、預算、限流、供應商金鑰與「誰能用哪個模型」都交給中台管，harness 負責把**是誰在用**告訴中台，並把中台的回覆轉成看得懂的話：

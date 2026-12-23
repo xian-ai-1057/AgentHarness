@@ -45,7 +45,7 @@ NO_PROXY=localhost,127.0.0.1,.example.internal   # 不經過 proxy 的位址
 
 ## 資料放在哪裡
 
-專案、帳號（`.harness/harness.db`）、每個人的對話紀錄與記憶、「我的檔案」（`private/`）、管理者開放的共用資料夾與金鑰都在名為 `harness-data` 的 Docker volume 裡，`docker compose down` 與重新建置都不會刪除它（`docker compose down -v` 才會）。
+專案、帳號（`.harness/harness.db`）、每個人的對話紀錄與記憶、「我的檔案」（`private/`）、管理者開放的共用資料夾與金鑰都在 Docker volume 裡（預設 `harness-data`），`docker compose down` 與重新建置都不會刪除它（`docker compose down -v` 才會）。
 
 ```bash
 docker compose exec harness ls /assistant
@@ -54,38 +54,69 @@ docker compose restart harness   # 改了 harness.yaml 或 agent 之後重新載
 
 ## 更新版本 {#更新版本}
 
-```bash
-git pull && docker compose up -d --build
-```
-
-不需要先備份、也不需要事後匯入資料。資料都在 volume 裡，換映像檔不會動到它；新版第一次啟動時會自己做這兩件事：
-
-1. **自動快照**：發現程式換了版本，先把資料庫（`.harness/harness.db`：帳號、群組、自建 agent、知識庫設定、稽核紀錄…，以及 `.harness/ontology.db`）和設定檔（`harness.yaml`、`agents/`、`skills/`、MCP 設定、金鑰、每個人的記憶與權限）複製到 volume 裡的 `.harness/backups/<時間>-auto/`，只留最近 3 份。
-2. **自動升級資料庫**：新版要調整資料表時，依序執行還沒做過的升級步驟，做完的版本記在資料庫裡，下次不會重做。
-
-log 裡會看到「已自動備份資料庫與設定」與「資料庫升級到第 N 版」。對話紀錄、上傳的檔案與知識庫文件不會被升級改寫，所以不放進快照（快照通常只有幾百 KB 到幾 MB）。
-
-**更新後有問題，要退回原本的狀態：**
+先停止新請求及呼叫端自動重試，等執行中任務結束，匯出稽核紀錄，記下程式版本、映像檔 ID 與目前的 volume。除了以下資料卷，也要另外保管 Compose 設定、環境變數及外部資源。**停止所有寫入者後備份完整 volume**。備份包含使用者資料與密鑰，請存放在受控、加密且獨立於原主機的儲存空間。
 
 ```bash
-docker compose run --rm harness pyharness data list -p /assistant     # 找出升級前的快照
-docker compose stop harness
-docker compose run --rm harness pyharness data restore <快照名稱> -p /assistant
-docker compose up -d
-```
-
-還原會把資料庫與設定檔換回快照的內容，還原前的狀態另外存一份手動快照，還原錯了也能再換回來。只想退回舊版程式時，換回舊的映像檔（`git checkout <舊版> && docker compose up -d --build`）通常就夠了：升級步驟只做「新增」，舊版讀得懂。資料庫是比程式更新的版本建立、舊版讀不懂時，平台會拒絕啟動並在 log 提示用 `pyharness data restore` 還原，不會寫壞資料。
-
-其他指令：`pyharness data`（目前的資料庫版本與所有快照）、`pyharness data backup`（現在拍一份手動快照，不會被自動刪除）。
-
-**快照不能取代 volume 備份。** 快照和資料放在同一個 volume，搬到別台主機、刪掉 volume（`docker compose down -v`）或硬碟壞掉時要靠 volume 本身的備份，例如：
-
-```bash
+# Bash。在原部署目錄操作，先設定 BACKUP_DIR 指向受控備份目錄。
+set -eu
+umask 077
+container=$(docker compose ps -q harness)
+image=$(docker inspect -f '{{.Image}}' "$container")
+volume=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/assistant"}}{{.Name}}{{end}}{{end}}' "$container")
+test -n "$volume"
+docker volume inspect "$volume" >/dev/null
+docker compose images
 docker compose stop
-docker run --rm -v harness-data:/data:ro -v "$PWD":/backup --entrypoint tar agent-harness \
-  -czpf /backup/harness-data-$(date +%Y%m%d).tgz -C /data .
-docker compose start
+archive=$(mktemp "${BACKUP_DIR:?}/harness-XXXXXXXX")
+docker run --rm --network none -v "$volume:/assistant:ro" --entrypoint tar \
+    "$image" -czpf - -C /assistant . >"$archive"
+tar -tzf "$archive" >/dev/null
+printf '備份 %s，資料卷 %s，原映像檔 %s\n' "$archive" "$volume" "$image"
 ```
+
+用 `HARNESS_IMAGE`、`HARNESS_SANDBOX_IMAGE` 和 `HARNESS_DATA_VOLUME` 分別指定已驗證的平台映像檔、沙盒映像檔與資料卷。平台與 sandbox-runner 共用同一版程式。部署前執行 `docker compose config --quiet`，確認實際 volume 和映像檔，保留兩版映像檔與相應設定。用 `docker compose up -d --no-build --pull never` 啟動本機已備妥的版本。只退程式時，先在副本確認舊版能讀現有資料、仍可執行現行權限政策，再換回原設定及映像檔。**沿用最新資料可保留撤權與請求去重紀錄。** 不要為了回滾重建同名標籤或刪除原 volume。
+
+程式版本改變時，Web 會先把 SQLite 資料庫和設定檔存入 `.harness/backups/`，再依序套用資料庫升級。自動快照保留最近三份，另可用 `pyharness data backup` 建立手動快照。快照缺少對話、上傳檔案、知識庫原檔和超過 10 MiB 的設定檔。舊版若拒絕較新格式，先換回相容版本再處理。
+
+### 需要回復資料時 {#資料還原}
+
+以下指令需使用**已有還原保護功能**且支援該資料格式的映像檔。還原期間保持停機，僅使用可信備份。兩種流程擇一。
+
+**同一個 volume 的設定及資料庫快照**。先完成上方停機備份，使用 `list` 找出名稱並設定 `SNAPSHOT`。範例沿用上方的 `volume`，另設定 `RECOVERY_IMAGE`。
+
+```bash
+run_harness_data() {
+    docker run --rm --network none -v "${volume:?}:/assistant" \
+        "${RECOVERY_IMAGE:?}" pyharness data "$@" -p /assistant
+}
+run_harness_data list
+run_harness_data restore "${SNAPSHOT:?}"
+run_harness_data reconcile
+```
+
+還原前另存手動快照，檢查快照列出的檔案與資料庫，在隔離副本清除既有登入、撤銷應用金鑰並寫入稽核紀錄。還原不會刪除快照之後才新增的設定或對話。跨檔案寫入中斷時，新版 Web CLI 會拒絕啟動。保留原始備份，排除原因後停機重跑還原，勿手動移除標記。
+
+**完整 volume 備份**。在隔離環境解到全新 volume。原始備份及原卷都保留。直接解壓縮仍保有舊憑證，必須在 Web 啟動前執行 `invalidate-access`。正常重啟不需要執行。
+
+```bash
+set -eu
+restored=$(docker volume create)
+printf '還原副本 %s\n' "$restored"
+docker run --rm -i --network none -v "$restored:/assistant" --entrypoint tar \
+    "${RECOVERY_IMAGE:?}" -xzpf - -C /assistant <"${archive:?}"
+for action in invalidate-access reconcile; do
+    docker run --rm --network none -v "$restored:/assistant" \
+        "$RECOVERY_IMAGE" pyharness data "$action" -p /assistant
+done
+```
+
+**對帳及重開條件**。任一步失敗都保持隔離。`data reconcile` 逐行輸出需調查的應用 ID、任務 ID 和原因。結束碼 2 表示有待查項目，1 表示檢查失敗，0 只代表本機未發現差異。`missingLedger` 表示對話沒有對應受理紀錄，`missingLog` 表示對話檔遺失，`missingResult` 表示工具呼叫缺少回覆，`toolError` 表示工具回報錯誤。未完成、檔案無法判讀或結果無法配對的任務也需複查。指令不執行任何任務。
+
+完整備份點之後的操作可能在本機完全沒有痕跡。用呼叫端的業務識別碼、任務 ID、站外稽核及工具端操作紀錄逐筆核對，尤其要確認寫入、通知與扣款是否已執行。缺少回覆不代表工具未執行，收到工具結果也不能證明交易成功。**換發金鑰會建立新的應用身分，舊的 Idempotency-Key 無法跨身分去重。** 結果未明時先人工查核，不自動補送。
+
+撤銷登入不會重設密碼或還原備份點之後的權限異動。先在隔離環境重設必要密碼、核對停用帳號、群組、發布版本、模型及工具密鑰、掛載與稽核缺口。確認後才能換發新金鑰、將 `HARNESS_DATA_VOLUME` 指向驗過的資料卷、重建容器並恢復流量。避免新舊站同時處理請求。
+
+可在部署前執行 `bash docker/test-recovery.sh 舊映像檔 新映像檔`。使用已支援團隊應用的兩版映像檔，在新建的兩個匿名 volume 上檢查升級、程式回滾、停機複製和還原後登入、金鑰、檔案與稽核。結束時只移除這兩個測試卷。另以實際的備份媒體、資料量、外部工具及維運權限驗證復原時間和可接受的資料損失。
 
 從多人帳號之前的版本升級時，第一次啟動會把原本的對話紀錄與記憶交給 `admin`，放在只有他看得到的「舊資料（專案資料夾）」裡，舊對話的附件與檔案照樣打得開；`workspace/` 裡的檔案不搬，也**不會**分享給其他成員。
 

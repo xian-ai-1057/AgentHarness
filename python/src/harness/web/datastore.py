@@ -43,8 +43,10 @@ import pathlib
 import re
 import shutil
 import sqlite3
+import tempfile
 import time
 from collections.abc import Callable
+from contextlib import closing
 
 from harness import project as project_lib
 from harness.ontology import service as ontology_service
@@ -58,6 +60,7 @@ from harness.web import user_agents as user_agents_lib
 
 BACKUP_DIR = project_lib.DATA_DIR / "backups"
 STATE_FILE = project_lib.DATA_DIR / "data-version.json"
+_RESTORING = project_lib.DATA_DIR / "restore-in-progress"
 # 自動快照保留的份數（手動拍的快照不算在內，也不會被自動刪掉）。
 KEEP_AUTOMATIC = 3
 # 快照裡的資料庫（相對於專案根目錄）。
@@ -240,6 +243,10 @@ def prepare(
         DataError: 資料庫是比這版程式更新的版本建立的。
     """
     root = pathlib.Path(root).resolve()
+    if (root / _RESTORING).exists():
+        raise DataError(
+            "上次還原未完成，請停機重新執行 pyharness data restore。"
+        )
     version = version or app_version()
     current = schema_version(root)
     if current > SCHEMA_VERSION:
@@ -466,6 +473,89 @@ def prune(root: str | pathlib.Path, keep: int = KEEP_AUTOMATIC) -> list[str]:
     return removed
 
 
+def _check_database(path: pathlib.Path) -> None:
+    if not path.is_file() or path.resolve() != path or not path.stat().st_size:
+        raise DataError(f"資料庫缺失或路徑異常：{path.name}")
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
+        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise DataError(f"資料庫完整性檢查失敗：{path.name}")
+        if path.name == accounts_lib.DB_FILE.name:
+            if db.execute("PRAGMA user_version").fetchone()[0] > SCHEMA_VERSION:
+                raise DataError("請用支援此資料庫版本的程式還原。")
+            if not db.execute(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE name='users' AND type='table'"
+            ).fetchone():
+                raise DataError("還原資料缺少帳號表，請確認備份來源。")
+
+
+def invalidate_restored_access(
+    root: str | pathlib.Path, *, source: str = "volume"
+) -> None:
+    """離線還原後使用。普通啟動保留現有登入、金鑰與去重紀錄。"""
+    path = pathlib.Path(root).resolve() / accounts_lib.DB_FILE
+    _check_database(path)
+    log = audit_lib.AuditLog(path)
+    if not log.verify()["ok"]:
+        raise DataError("還原資料的稽核紀錄驗證失敗。")
+    with accounts_lib._Transaction(sqlite3.connect(path, timeout=10)) as db:
+        tables = {
+            r[0]
+            for r in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        ended = revoked = 0
+        if "login_sessions" in tables:
+            ended = db.execute("DELETE FROM login_sessions").rowcount
+        if "service_apps" in tables:
+            revoked = db.execute(
+                "UPDATE service_apps SET revoked=? WHERE revoked IS NULL",
+                (time.time(),),
+            ).rowcount
+        log.record_in(
+            db,
+            "settings.recovery",
+            actor=None,
+            target=source,
+            address="",
+            detail={"endedSessions": ended, "revokedApps": revoked},
+        )
+
+
+def _check_snapshot(
+    root: pathlib.Path, source: pathlib.Path, manifest: dict
+) -> None:
+    """先檢查所有列出的檔案，缺檔即停止，避免混用兩個版本。"""
+    if not isinstance(manifest, dict) or source.resolve() != source:
+        raise DataError("快照格式或路徑異常。")
+    databases, files = manifest.get("databases"), manifest.get("files")
+    if not isinstance(databases, list) or not isinstance(files, list):
+        raise DataError("快照缺少檔案清單。")
+    main = accounts_lib.DB_FILE
+    if (root / main).exists() and main.as_posix() not in databases:
+        raise DataError("快照沒有帳號資料庫，無法還原。")
+    for relative in databases:
+        if relative not in [p.as_posix() for p in DATABASES]:
+            raise DataError("快照中的資料庫名稱不對。")
+        path = root / relative
+        if path.resolve() != path:
+            raise DataError("資料庫路徑異常。")
+        stored = source / _DB_DIR / path.name
+        if path != root / accounts_lib.DB_FILE:
+            _check_database(stored)
+        elif not stored.is_file() or stored.resolve() != stored:
+            raise DataError("快照缺少帳號資料庫或路徑異常。")
+    config = source / _FILES_DIR
+    allowed = set(_config_files(config))
+    for relative in files:
+        if not isinstance(relative, str) or relative not in allowed:
+            raise DataError("快照設定檔缺失或不在允許清單中。")
+        for base in (config, root):
+            if (base / relative).resolve() != base / relative:
+                raise DataError("設定檔路徑異常。")
+
+
 def restore(root: str | pathlib.Path, name: str) -> Snapshot:
     """把資料庫與設定檔換回快照的內容。
 
@@ -484,7 +574,7 @@ def restore(root: str | pathlib.Path, name: str) -> Snapshot:
         DataError: 找不到這份快照。
     """
     root = pathlib.Path(root).resolve()
-    if not _NAME.match(name):
+    if not _NAME.fullmatch(name):
         raise DataError(f"快照名稱不對：{name}")
     source = root / BACKUP_DIR / name
     try:
@@ -493,20 +583,30 @@ def restore(root: str | pathlib.Path, name: str) -> Snapshot:
         raise DataError(
             f"找不到快照 {name}，可用 `pyharness data list` 查看"
         ) from error
+    _check_snapshot(root, source, manifest)
     before = create_snapshot(root, reason=f"還原 {name} 之前")
-    for relative in manifest.get("databases") or []:
-        path = pathlib.PurePosixPath(relative)
-        stored = source / _DB_DIR / path.name
-        if stored.exists():
-            _restore_database(stored, root / path)
-    for relative in manifest.get("files") or []:
+    # 先處理隔離副本。即使稽核寫入失敗，也不會把舊憑證寫回現用庫。
+    with tempfile.TemporaryDirectory(dir=root / BACKUP_DIR) as tmp:
+        staged = pathlib.Path(tmp) / accounts_lib.DB_FILE
+        if accounts_lib.DB_FILE.as_posix() in manifest["databases"]:
+            staged.parent.mkdir()
+            _copy_database(source / _DB_DIR / staged.name, staged)
+            invalidate_restored_access(tmp, source=name)
+        # 跨檔案沒有共同交易。部分寫入後若中止，阻止 Web 直接開站。
+        (root / _RESTORING).write_text(name, "utf-8")
+        if staged.exists():
+            _restore_database(staged, root / accounts_lib.DB_FILE)
+    for relative in manifest["databases"]:
+        path = pathlib.Path(relative)
+        if path != accounts_lib.DB_FILE:
+            _restore_database(source / _DB_DIR / path.name, root / path)
+    for relative in manifest["files"]:
         stored = source / _FILES_DIR / relative
-        target = (root / relative).resolve()
-        if not stored.is_file() or not target.is_relative_to(root):
-            continue
+        target = root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(stored, target)
     _write_state(root, str(manifest.get("appVersion") or ""))
+    (root / _RESTORING).unlink()
     return before
 
 

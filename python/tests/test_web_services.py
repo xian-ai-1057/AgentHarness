@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import shutil
 import sqlite3
 
 import aiohttp
@@ -9,8 +10,11 @@ import pytest
 from aiohttp.test_utils import TestClient
 from aiohttp.test_utils import TestServer
 
+from harness import cli
 from harness import project
 from harness.web import accounts
+from harness.web import audit
+from harness.web import datastore
 from harness.web import server
 from tests import conftest
 from tests import test_web_accounts
@@ -410,3 +414,186 @@ dataClassification:
     sid = (await (await call(s.client, app)).json())["id"]
     assert (await finish(s.client, app, sid))["output"] == "受限回覆"
     assert [r["model"] for r in s.model.requests] == ["local-gemma"]
+
+
+@pytest.mark.parametrize("mode", ["snapshot", "volume"])
+async def test_recovery_invalidates_old_sessions_and_prevents_replay(
+    site, mode, tmp_path, capsys
+):
+    # 備份之後完成一次工具呼叫，再撤銷金鑰。恢復舊資料不應讓它復活。
+
+    read = ("read_file", {"path": "report.md"})
+    s = await site(
+        [conftest.tool_response(read), conftest.text_response("完成")] * 2
+    )
+    boss, _, body = await setup(s)
+    app = await issue(boss, body)
+    await s.client.close()
+    path = test_web_accounts.private(s.root, app["id"])
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "report.md").write_text("已讀取測試文件", encoding="utf8")
+    if mode == "snapshot":
+        snapshot = datastore.create_snapshot(s.root)
+    else:
+        shutil.copytree(s.root, tmp_path / "copy")
+
+    with project.load_project(s.root) as loaded:
+        async with TestClient(
+            TestServer(server.create_app(loaded, model_fn=s.model)),
+            cookie_jar=aiohttp.DummyCookieJar(),
+        ) as client:
+            first = await (await call(client, app)).json()
+            assert (await finish(client, app, first["id"]))["status"] == "done"
+            result = s.model.requests[1]["messages"][-1]
+            assert (
+                result["role"] == "tool"
+                and "已讀取測試文件" in result["content"]
+            )
+            assert (
+                await client.delete(
+                    "/api/admin/apps/" + app["id"], headers=boss.headers
+                )
+            ).status == 200
+            assert (await call(client, app)).status == 401
+
+    if mode == "snapshot":
+        root = s.root
+        datastore.restore(root, snapshot.name)
+    else:
+        root = tmp_path / "copy"
+        datastore.invalidate_restored_access(root)
+    capsys.readouterr()
+    status = cli.main(["data", "reconcile", "-p", str(root)])
+    report = capsys.readouterr().out
+    if mode == "snapshot":
+        assert status == 2
+        assert json.loads(report) == {
+            "appId": app["id"],
+            "runId": first["id"],
+            "reasons": ["missingLedger"],
+        }
+    else:
+        # 完整副本不含備份點之後的檔案，這段缺口只能靠外部紀錄。
+        assert status == 0 and not report
+    with project.load_project(root) as loaded:
+        async with TestClient(
+            TestServer(server.create_app(loaded, model_fn=s.model)),
+            cookie_jar=aiohttp.DummyCookieJar(),
+        ) as client:
+            replay = await call(client, app)
+            assert (replay.status, len(s.model.requests)) == (401, 2)
+            assert (
+                await client.get("/api/admin/apps", headers=boss.headers)
+            ).status == 401
+            fresh = await test_web_accounts.Site(client, root, s.model).login(
+                "boss", "boss-password-1"
+            )
+            status, apps = await fresh.api("GET", "/admin/apps")
+            assert status == 200 and apps["apps"][0]["status"] == "revoked"
+            log = audit.AuditLog.for_project(root)
+            [entry] = [
+                e for e in log.query() if e.action == "settings.recovery"
+            ]
+            assert (
+                entry.detail["revokedApps"] == 1
+                and entry.detail["endedSessions"] >= 1
+            )
+            assert log.verify()["ok"]
+            assert app["token"] not in str(entry)
+
+
+async def test_reconcile_reports_gaps_without_data_or_side_effects(
+    site, capsys
+):
+    s = await site([conftest.text_response("敏感答案")])
+    boss, _, body = await setup(s)
+    app = await issue(boss, body)
+    sid = (await (await call(s.client, app)).json())["id"]
+    assert (await finish(s.client, app, sid))["status"] == "done"
+    await s.client.close()
+    log = next(s.root.rglob(sid + ".jsonl"))
+    cmd = ["data", "reconcile", "-p", str(s.root)]
+    capsys.readouterr()
+    assert cli.main(cmd) == 0
+    assert not capsys.readouterr().out
+    planned = conftest.tool_response(
+        ("read_file", {"path": "敏感參數"})
+    ).message
+    result = {
+        "role": "tool",
+        "tool_call_id": planned["tool_calls"][0]["id"],
+        "content": "敏感輸出",
+    }
+
+    def check(*reasons):
+        assert cli.main(cmd) == 2
+        output = capsys.readouterr().out
+        assert json.loads(output) == {
+            "appId": app["id"],
+            "runId": sid,
+            "reasons": list(reasons),
+        }
+        assert "敏感" not in output and app["token"] not in output
+
+    # 同一個 tool_call_id 在下一輪又出現，舊回應不能算在新呼叫上。
+    with log.open("a", encoding="utf8") as f:
+        for msg in (
+            planned,
+            result,
+            planned,
+            {"role": "assistant", "content": "回覆"},
+        ):
+            print(json.dumps(msg), file=f)
+    check("missingResult")
+    result["content"] = "[錯誤] 暫時無法確定操作結果"
+    with log.open("a", encoding="utf8") as f:
+        for msg in (result, {"role": "assistant", "content": "回覆"}):
+            print(json.dumps(msg), file=f)
+    check("toolError")
+    with log.open("a") as f:
+        f.write("{")
+    check("toolError", "unreadable")
+    log.unlink()
+    check("missingLog")
+    assert len(s.model.requests) == 1
+
+
+async def test_interruption_after_read_before_result(site, monkeypatch, capsys):
+    from harness import tools
+
+    read = ("read_file", {"path": "once.md"})
+    s = await site([conftest.tool_response(read)])
+    boss, _, body = await setup(s)
+    app = await issue(boss, body)
+    path = test_web_accounts.private(s.root, app["id"])
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "once.md").write_text("已執行", encoding="utf8")
+    invoked = asyncio.Event()
+    original = tools.invoke
+    calls = []
+
+    async def withhold(*args):
+        result = await original(*args)
+        assert "已執行" in result
+        calls.append(result)
+        invoked.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(tools, "invoke", withhold)
+    response = await call(s.client, app)
+    sid = (await response.json())["id"]
+    await asyncio.wait_for(invoked.wait(), 3)
+    await s.client.close()
+    capsys.readouterr()
+    assert cli.main(["data", "reconcile", "-p", str(s.root)]) == 2
+    row = json.loads(capsys.readouterr().out)
+    assert row["runId"] == sid and "missingResult" in row["reasons"]
+    with project.load_project(s.root) as loaded:
+        async with TestClient(
+            TestServer(server.create_app(loaded, model_fn=s.model)),
+            cookie_jar=aiohttp.DummyCookieJar(),
+        ) as client:
+            replay = await call(client, app)
+            assert replay.status == 200
+            assert await replay.json() == {"id": sid, "status": "interrupted"}
+    assert len(calls) == len(s.model.requests) == 1

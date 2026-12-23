@@ -222,6 +222,7 @@ def connect(
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     startup_timeout_seconds: float = DEFAULT_STARTUP_TIMEOUT_SECONDS,
     forward_user: bool = False,
+    exact_url: bool = False,
 ) -> McpConnection:
     """連上一個 MCP 伺服器並取得它的工具。
 
@@ -247,6 +248,7 @@ def connect(
         timeout_seconds: 單次工具呼叫最多等幾秒。
         startup_timeout_seconds: 啟動並完成連線最多等幾秒（第一次用 npx
             這類指令時可能要先下載）。
+        exact_url: 要求每個 HTTP 請求符合部署端指定的完整網址。
         forward_user: 遠端伺服器的工具呼叫要不要附上使用者身分標頭（見
             模組說明）；本機程式（command）不適用。
 
@@ -270,7 +272,9 @@ def connect(
     async def open_client() -> AsyncIterator[Any]:
         async with contextlib.AsyncExitStack() as stack:
             if url:
-                transport = await _http_transport(mcp, stack, url, headers)
+                transport = await _http_transport(
+                    mcp, stack, url, headers, exact_url=exact_url
+                )
             else:
                 transport = mcp.client.stdio.stdio_client(
                     mcp.StdioServerParameters(
@@ -491,6 +495,8 @@ async def _http_transport(
     stack: contextlib.AsyncExitStack,
     url: str,
     headers: dict[str, str] | None,
+    *,
+    exact_url: bool = False,
 ) -> Any:
     """建立連到遠端伺服器的 transport。"""
     from mcp.client import streamable_http
@@ -498,12 +504,18 @@ async def _http_transport(
     http_client = await stack.enter_async_context(
         streamable_http.create_mcp_http_client(headers=headers or None)
     )
+
+    async def guard(request: Any) -> None:
+        if exact_url and str(request.url) != url:
+            raise PermissionError("外部 Agent 不允許變更目的地。")
+        await _destination_guard(request)
+
     hooks = http_client.event_hooks
     http_client.event_hooks = {
         **hooks,
         "request": [
             *hooks.get("request", []),
-            _destination_guard,
+            guard,
             _identity_hook,
         ],
     }

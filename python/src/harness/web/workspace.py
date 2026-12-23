@@ -79,10 +79,12 @@ from harness.builtin import shell
 from harness.builtin import web as web_tools
 from harness.web import accounts as accounts_lib
 from harness.web import agent_admin
+from harness.web import audit as audit_lib
 from harness.web import capacity
 from harness.web import categories as categories_lib
 from harness.web import classification_admin
 from harness.web import config as config_lib
+from harness.web import external_agents
 from harness.web import files as files_lib
 from harness.web import folders as folders_lib
 from harness.web import groups as groups_lib
@@ -384,6 +386,8 @@ class Workspace:
         # 管理者在管理平台掛載的 MCP 伺服器；網站啟動後由 server 呼叫
         # mcp.start() 在背景連線，工具連上後才加進專案。
         self.mcp = mcp_admin.McpAdmin(project, self.refresh_project)
+        if self.mcp.endpoints:
+            self._external_audit = audit_lib.AuditLog.for_project(project.root)
         # 知識庫的題庫回歸評測（見 harness.web.knowledge_eval）。
         self.evals = eval_web.EvalRunner(
             eval_web.EvalStore.for_project(project.root),
@@ -3012,7 +3016,7 @@ class Workspace:
         elif decision == "session":
             # 只記在這段對話的 .meta.json，不寫進 harness.yaml。
             state.session_tools.add(approval["tool"])
-        if decision != "deny":
+        if decision != "deny" and not approval.get("onceOnly"):
             state.approved_calls.add(
                 _call_key(approval["tool"], approval["arguments"])
             )
@@ -3030,7 +3034,7 @@ class Workspace:
         folder = state.run_folder
         return {
             "tool": approval["tool"],
-            "arguments": approval["arguments"],
+            "arguments": approval.get("external", approval["arguments"]),
             "folder": folder.id if folder else state.options["folder"],
         }
 
@@ -3581,6 +3585,16 @@ class Workspace:
             }
             if target.force_approval:
                 approval["onceOnly"] = True
+                if self.mcp.endpoints and target.name.startswith("ask_"):
+                    name = target.name[4:]
+                    if name in self.mcp.endpoints:
+                        approval["external"] = {
+                            "name": name,
+                            "maxLevel": self.mcp.endpoints[name].maxLevel,
+                            "level": state.tracker.level
+                            if state.tracker
+                            else None,
+                        }
             ontology = self.project.ontology
             if ontology is not None and target.name == "run_action":
                 action = ontology.describe_call(call.arguments)
@@ -4887,7 +4901,51 @@ class Workspace:
             agent = self._scoped_agent(agent, user, state.run_folder)
         # 本機模式和加入帳號之前一樣：專案根目錄、專案自己的沙盒設定。
         # 資料分級最後才套用：前面的轉換靠工具物件本身辨認工具。
+        if self.mcp.endpoints:
+            agent = _map_tools(agent, self._external_converter(state, user), {})
         return self._classified_agent(agent)
+
+    def _external_converter(self, state: _State, user: accounts_lib.User):
+        def convert(item: tools_lib.Tool) -> tools_lib.Tool:
+            remote = item.func
+            if not isinstance(remote, external_agents.Remote):
+                return item
+
+            def allowed() -> bool:
+                policy = self.project.classification
+                tracker = classification_lib.current()
+                return (
+                    tracker is not None
+                    and policy is tracker.policy
+                    and (
+                        state.classification is None
+                        or policy.rank(state.classification) >= 0
+                    )
+                    and permissions_lib.check(
+                        self._permissions_for(state), item
+                    )
+                    == "ask"
+                    and self._access(user).allows("toolsets", remote.name)
+                    and any(
+                        t is item
+                        for t in self.project.toolsets.get(remote.name, [])
+                    )
+                )
+
+            def audit() -> None:
+                self._external_audit.record(
+                    "mcp.dispatch",
+                    actor=user,
+                    target=remote.name,
+                    detail={
+                        "session": state.session.id,
+                        "tool": remote.endpoint.tool,
+                    },
+                )
+
+            return remote.bind(item, allowed, audit)
+
+        return convert
 
     def _knowledge_converter(
         self, user: accounts_lib.User

@@ -164,6 +164,7 @@ export interface Approval {
   preview?: FilePreview;
   /** 每次都要核准（ontology 的 run_action）：只能允許這一次或拒絕。 */
   onceOnly?: boolean;
+  external?: { name: string; maxLevel: string; level: string | null };
   /** run_action 要執行的動作，給人看的內容。 */
   action?: ApprovalAction;
 }
@@ -529,6 +530,7 @@ export interface McpToolInfo {
 }
 
 export interface McpServerInfo {
+  managed?: boolean;
   name: string;
   url: string;
   description: string;
@@ -556,6 +558,18 @@ export interface McpServerInput {
 }
 
 export interface McpServerList {
+  externalAgents?:
+    | {
+        name: string;
+        url: string;
+        tool: string;
+        description: string;
+        timeoutSeconds: number;
+        maxConcurrent: number;
+        maxLevel: string;
+        resultLevel: string;
+      }[]
+    | null;
   servers: McpServerInfo[];
   /** harness.yaml 的 mcpServers：部署時設定，網頁上只能看。 */
   configured: {

@@ -164,6 +164,13 @@ export function ApprovalCard({
               </pre>
             </div>
           )}
+          {approval.external && (
+            <p className="help">
+              將下方文字送給外部 Agent「{approval.external.name}」。對話分級為{" "}
+              {approval.external.level ?? "尚未分級"}，傳送上限為{" "}
+              {approval.external.maxLevel}。請確認文字可以傳送。
+            </p>
+          )}
           {actionInfo && <ActionDetail action={actionInfo} />}
           {!preview && command === undefined && !actionInfo && (
             <pre className="approval-args">

@@ -128,6 +128,10 @@ export function McpServers() {
     setBusy(undefined);
   };
 
+  const profiles = list?.externalAgents;
+  const available = profiles?.filter(
+    (p) => !list?.servers.some((s) => s.name === p.name),
+  );
   const hasWebiq =
     list?.servers.some((s) => s.name === "webiq") ||
     list?.configured.some((s) => s.name === "webiq");
@@ -138,23 +142,58 @@ export function McpServers() {
         <div>
           <h2 id="h-mcp">MCP 工具</h2>
           <p className="lead">
-            {
-              "掛載遠端的 MCP 伺服器，例如模型中台（LiteLLM）上的網頁搜尋。連上後它的工具會成為一個工具組，到「群組」決定哪些成員能用；「所有人」沒有限制工具組時，所有成員都能用。只有管理者能新增。"
-            }
+            {profiles
+              ? "僅能掛載部署端核可的外部 Agent。請先在群組設定工具組權限，若「所有人」未設限制，所有成員都可選用。每次傳送文字前須由使用者核准。"
+              : "掛載遠端的 MCP 伺服器，例如模型中台（LiteLLM）上的網頁搜尋。連上後它的工具會成為一個工具組，到「群組」決定哪些成員能用；「所有人」沒有限制工具組時，所有成員都能用。只有管理者能新增。"}
           </p>
         </div>
-        <button
-          type="button"
-          className="btn btn-accent"
-          disabled={!list}
-          onClick={() => setEditing({ draft: structuredClone(EMPTY) })}
-        >
-          <AddIcon size={15} />
-          掛載 MCP 伺服器
-        </button>
+        {!profiles && (
+          <button
+            type="button"
+            className="btn btn-accent"
+            disabled={!list}
+            onClick={() => setEditing({ draft: structuredClone(EMPTY) })}
+          >
+            <AddIcon size={15} />
+            掛載 MCP 伺服器
+          </button>
+        )}
       </div>
 
-      {list && !hasWebiq && (
+      {profiles?.length === 0 && (
+        <p className="help">部署端尚未開放任何外部 Agent。</p>
+      )}
+      {available?.map((profile) => (
+        <div className="box box-row" key={profile.name}>
+          <div>
+            <strong>{profile.name}</strong> · {profile.description}
+            <div className="help">
+              傳送上限 {profile.maxLevel} · 回覆等級 {profile.resultLevel} ·
+              並行上限 {profile.maxConcurrent} · 逾時 {profile.timeoutSeconds}{" "}
+              秒
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() =>
+              setEditing({
+                draft: {
+                  ...EMPTY,
+                  name: profile.name,
+                  url: profile.url,
+                  description: profile.description,
+                  agents: [],
+                },
+              })
+            }
+          >
+            <AddIcon size={15} />
+            掛載 {profile.name}
+          </button>
+        </div>
+      ))}
+      {list && !profiles && !hasWebiq && (
         <div className="box box-row">
           <div>
             <div style={{ fontWeight: 600 }}>網頁搜尋 webiq（LiteLLM）</div>
@@ -288,6 +327,7 @@ export function McpServers() {
             server={editing.server}
             initial={editing.draft}
             agents={list.agents}
+            managed={profiles != null || Boolean(editing.server?.managed)}
             onClose={() => setEditing(undefined)}
             onSaved={async (message) => {
               setEditing(undefined);
@@ -304,12 +344,14 @@ export function McpServers() {
 function ServerDialog({
   server,
   initial,
+  managed,
   agents,
   onClose,
   onSaved,
 }: {
   server?: McpServerInfo;
   initial: Draft;
+  managed: boolean;
   agents: McpServerList["agents"];
   onClose: () => void;
   onSaved: (message: string) => void | Promise<void>;
@@ -404,7 +446,11 @@ function ServerDialog({
     >
       <form onSubmit={submit} noValidate>
         <h2 id={titleId} className="dialog-title">
-          {editing ? `編輯 ${server.name}` : "掛載 MCP 伺服器"}
+          {editing
+            ? `編輯 ${server.name}`
+            : managed
+              ? "掛載外部 Agent"
+              : "掛載 MCP 伺服器"}
         </h2>
         <div className="dialog-fields">
           <Field
@@ -412,12 +458,14 @@ function ServerDialog({
             className="mono"
             autoComplete="off"
             value={draft.name}
-            disabled={editing}
+            disabled={editing || managed}
             placeholder="例如 webiq"
             hint={
-              editing
-                ? "名稱就是工具組名稱，群組依名稱開放，所以不能修改。"
-                : "英文字母開頭，可以用英文、數字、- 與 _。也是群組頁上的工具組名稱。"
+              managed
+                ? "名稱與網址由部署端指定，認證由伺服器提供。"
+                : editing
+                  ? "名稱就是工具組名稱，群組依名稱開放，所以不能修改。"
+                  : "英文字母開頭，可以用英文、數字、- 與 _。也是群組頁上的工具組名稱。"
             }
             onChange={(event) => edit({ name: event.target.value })}
           />
@@ -426,8 +474,13 @@ function ServerDialog({
             className="mono"
             autoComplete="off"
             value={draft.url}
+            disabled={managed}
             placeholder="http://litellm:4000/webiq/mcp"
-            hint="LiteLLM 上的伺服器是 <中台網址>/<伺服器名稱>/mcp。不支援舊的 SSE。"
+            hint={
+              managed
+                ? undefined
+                : "LiteLLM 上的伺服器是 <中台網址>/<伺服器名稱>/mcp。不支援舊的 SSE。"
+            }
             onChange={(event) => edit({ url: event.target.value })}
           />
           <Field
@@ -437,79 +490,81 @@ function ServerDialog({
             onChange={(event) => edit({ description: event.target.value })}
           />
 
-          <fieldset className="model-choices access-field">
-            <legend>標頭（認證）</legend>
-            {draft.headers.map((header, index) => (
-              <div
-                // biome-ignore lint/suspicious/noArrayIndexKey: 標頭沒有固定的識別碼
-                key={index}
-                className="mcp-header-row"
-              >
-                <input
-                  className="field mono"
-                  aria-label="標頭名稱"
-                  placeholder="x-litellm-api-key"
-                  value={header.name}
-                  onChange={(event) =>
-                    setHeader(index, { name: event.target.value })
-                  }
-                />
-                <input
-                  className="field mono"
-                  type="password"
-                  autoComplete="new-password"
-                  aria-label={`${header.name || "標頭"} 的值`}
-                  placeholder={
-                    header.stored ? "已設定，留空沿用" : "Bearer sk-…"
-                  }
-                  value={header.value}
-                  onChange={(event) =>
-                    setHeader(index, { value: event.target.value })
-                  }
-                />
+          {!managed && (
+            <fieldset className="model-choices access-field">
+              <legend>標頭（認證）</legend>
+              {draft.headers.map((header, index) => (
+                <div
+                  // biome-ignore lint/suspicious/noArrayIndexKey: 標頭沒有固定的識別碼
+                  key={index}
+                  className="mcp-header-row"
+                >
+                  <input
+                    className="field mono"
+                    aria-label="標頭名稱"
+                    placeholder="x-litellm-api-key"
+                    value={header.name}
+                    onChange={(event) =>
+                      setHeader(index, { name: event.target.value })
+                    }
+                  />
+                  <input
+                    className="field mono"
+                    type="password"
+                    autoComplete="new-password"
+                    aria-label={`${header.name || "標頭"} 的值`}
+                    placeholder={
+                      header.stored ? "已設定，留空沿用" : "Bearer sk-…"
+                    }
+                    value={header.value}
+                    onChange={(event) =>
+                      setHeader(index, { value: event.target.value })
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={`移除標頭 ${header.name}`}
+                    onClick={() =>
+                      edit({
+                        headers: draft.headers.filter((_, i) => i !== index),
+                      })
+                    }
+                  >
+                    <CloseIcon size={14} />
+                  </button>
+                </div>
+              ))}
+              <div>
                 <button
                   type="button"
-                  className="icon-btn"
-                  aria-label={`移除標頭 ${header.name}`}
+                  className="btn btn-ghost btn-sm"
                   onClick={() =>
                     edit({
-                      headers: draft.headers.filter((_, i) => i !== index),
+                      headers: [
+                        ...draft.headers,
+                        { name: "", value: "", stored: false },
+                      ],
                     })
                   }
                 >
-                  <CloseIcon size={14} />
+                  <AddIcon size={14} />
+                  新增標頭
                 </button>
               </div>
-            ))}
-            <div>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() =>
-                  edit({
-                    headers: [
-                      ...draft.headers,
-                      { name: "", value: "", stored: false },
-                    ],
-                  })
+              <div className="help">
+                {
+                  "金鑰存在伺服器的 secrets 資料夾，存好後不會再顯示。連模型中台時也可以寫 "
                 }
-              >
-                <AddIcon size={14} />
-                新增標頭
-              </button>
-            </div>
-            <div className="help">
-              {
-                "金鑰存在伺服器的 secrets 資料夾，存好後不會再顯示。連模型中台時也可以寫 "
-              }
-              <code>Bearer ${"{LITELLM_API_KEY}"}</code>
-              {"，沿用 .env 的金鑰（其他環境變數只能用 MCP_ 開頭的）。"}
-            </div>
-          </fieldset>
+                <code>Bearer ${"{LITELLM_API_KEY}"}</code>
+                {"，沿用 .env 的金鑰（其他環境變數只能用 MCP_ 開頭的）。"}
+              </div>
+            </fieldset>
+          )}
 
-          {agents.length > 1 && (
+          {(managed || agents.length > 1) && (
             <fieldset className="model-choices access-field">
-              <legend>加到哪些 agent</legend>
+              <legend>加到哪些專案 Agent</legend>
               <div className="segmented segmented-sm">
                 <button
                   type="button"

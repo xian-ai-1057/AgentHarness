@@ -129,6 +129,8 @@ export function describeDetail(entry: AuditEntry): string {
         `${detail.days} 天`,
         detail.canCancel ? "可取消" : "僅執行與查詢",
       ].join(" · ");
+    case "mcp.dispatch":
+      return [detail.tool, detail.session].filter(Boolean).join(" · ");
     case "service.run":
       return String(detail.agent ?? "");
     case "agent.submit":

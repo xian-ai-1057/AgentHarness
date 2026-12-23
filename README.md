@@ -90,6 +90,7 @@ litellm 直接連各家供應商。換模型只要改設定，不用改程式。
 | TypeScript 專案的工具 | 直接載入 `tools/*.ts` | 不支援 |
 | 可以嵌進 | Node.js 服務 | Python 服務（FastAPI、Streamlit…） |
 | 模型 | 任何 OpenAI 相容端點 | litellm（直接連供應商或連端點） |
+| 經核准呼叫外部 Agent | — | [MCP 清單、群組與逐次核准](python/README.md#接入外部-agent) |
 | 連接 MCP 伺服器 | 支援 | [支援](python/README.md#連接-mcp-伺服器) |
 | 網頁版 | `harness web` | [`pyharness web`](python/README.md#網頁版) |
 | Subagents 與 handoffs | 尚未支援 | [支援](python/README.md#多個-agent-協作) |

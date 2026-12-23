@@ -46,6 +46,7 @@ ACTIONS = {
     "group.create": "新增群組",
     "group.update": "修改群組",
     "group.delete": "刪除群組",
+    "mcp.dispatch": "核准後準備傳送給外部 Agent",
     "mcp.create": "掛載 MCP 伺服器",
     "mcp.update": "修改 MCP 伺服器",
     "mcp.delete": "拿掉 MCP 伺服器",

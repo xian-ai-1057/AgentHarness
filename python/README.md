@@ -381,6 +381,35 @@ agent = harness.Agent(
 )
 ```
 
+## 接入外部 Agent
+
+Python Web 可由部署人員提供核可清單，再由管理者選擇要掛載的 Agent。沿用 MCP Streamable HTTP、群組、資料分級與單次核准。對方只需提供一個接受 `text: string` 並回覆文字的 MCP 工具。已有 Agent 可直接改寫[範例](examples/agent_mcp.py)的 `answer(text)`，保留 MCP SDK 的連線和工具註冊。
+
+### 本機練習
+
+先安裝專案的 MCP 選配套件、設定好兩邊可用的測試模型，並準備一個使用合成資料的獨立 Web 專案。在該專案的 `harness.yaml` 啟用 `dataClassification: true`。從本目錄執行下列指令，測試金鑰只留在本次 shell，預設試算服務綁定 127.0.0.1。
+
+```bash
+(
+  export MCP_CALC_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+  python examples/agent_mcp.py &
+  demo_pid=$!
+  trap 'kill "$demo_pid" 2>/dev/null || true' EXIT
+  HARNESS_EXTERNAL_AGENTS="$PWD/examples/external-agents.yaml" pyharness web -p /path/to/test-project
+)
+```
+
+1. 管理者在「管理平台 → MCP 工具 → 掛載 calculator」測試連線，選擇要使用的專案 Agent 後掛載。預設不加到任何專案 Agent。自建 Agent 可自行選取工具組。**先檢查群組授權**，各群組取聯集，「所有人」無限制時所有成員都能選用。
+2. 在可用的 Agent 開新對話，輸入「請呼叫 ask_calculator，僅傳送 327 + 456，收到工具結果後只回覆數字」。確認核准卡上的傳送對象、等級及完整文字。每次只能允許這一次或拒絕。可從稽核紀錄核對核准決定與傳送前的登記。
+3. 範例將外部結果標成 internal，外部服務只接受最高 public。首次成功後同一對話再次傳送應被拒絕。測試撤權可另開新對話，在等待核准期間停用該服務，核准後應無法傳送。
+
+### 部署與限制
+
+- [核可清單](examples/external-agents.yaml) 由部署端管理並以唯讀方式掛載在使用者工作區外。`HARNESS_EXTERNAL_AGENTS` 是 YAML 檔案路徑，變更後需重啟。未設定時沿用一般 Web MCP 管理。設定為含 `{}` 的檔案可禁止所有網頁掛載。啟用時既有一般掛載無法連線，需移除再依清單加入。移除環境變數後，已存的受管項目不會自動改成一般掛載。部署端在 `harness.yaml` 設定的靜態 MCP、程式碼及其他網路工具須另行控管。
+- 每項固定一個名稱、完整 HTTPS URL（本機可用 HTTP）、工具、說明、`maxLevel`、`resultLevel`。金鑰由 `tokenEnv` 指定的 `MCP_*_TOKEN` 環境變數注入，Web 不接受自訂標頭，不轉送個人登入身分。不得在 URL 放入憑證。請使用專用服務帳號並另設網路出口限制。範例只在工具呼叫驗證金鑰，正式服務須在入口驗證所有 MCP 請求。
+- 模型只可提出 1 至 4000 字的 text。系統不自動附上歷史或檔案，但模型仍可能在文字內引用它們。分級依已標記資料來源累積，**未分級文字需由人確認**。應用 API 無互動核准人，不能透過此功能自動轉送。核准與派送稽核不記錄文字，對話歷史仍包含工具參數及回覆。
+- 每條連線預設最多 5 個並行呼叫，滿載時拒絕、不排隊。可設 `maxConcurrent` 及 `timeoutSeconds`。停止或逾時會取消本機等待，遠端是否中止由對方實作決定。已執行的副作用可能無法撤回。傳送前登記不代表對方成功，請勿根據此紀錄自動重送。範例適用於無副作用的試算。
+
 ## 連接 MCP 伺服器
 
 除了直接 import 的工具，agent 也可以使用現成的

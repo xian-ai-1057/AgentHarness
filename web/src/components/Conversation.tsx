@@ -352,7 +352,10 @@ export function Conversation({ id }: { id: string }) {
       : undefined;
   const compacting =
     summary.status === "running" && summary.activity?.kind === "compacting";
+  const queued =
+    summary.status === "running" && summary.activity?.kind === "queued";
   const showThinking =
+    queued ||
     Boolean(pendingShown) ||
     compacting ||
     (summary.status === "running" &&
@@ -455,9 +458,11 @@ export function Conversation({ id }: { id: string }) {
             {showThinking && (
               <Thinking
                 label={
-                  compacting && !pendingShown
-                    ? "正在壓縮對話：把較早的內容濃縮成摘要…"
-                    : undefined
+                  queued
+                    ? "排隊中，等待執行名額…"
+                    : compacting && !pendingShown
+                      ? "正在壓縮對話：把較早的內容濃縮成摘要…"
+                      : undefined
                 }
               />
             )}
@@ -478,7 +483,9 @@ export function Conversation({ id }: { id: string }) {
               />
             )}
             {summary.status === "stopped" && !interrupted && !pendingShown && (
-              <div className="notice anim-in">你停止了這一輪。</div>
+              <div className="notice anim-in">
+                {summary.notice ?? "你停止了這一輪。"}
+              </div>
             )}
             {blockedNotice && !pendingShown && (
               <div className="notice anim-in">

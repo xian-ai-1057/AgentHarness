@@ -11,11 +11,16 @@ import {
   latestSession,
   listSessionIds,
   loadSession,
+  newSessionId,
   Session,
 } from "../src/session.ts";
 import { tempDir } from "./helpers.ts";
 
 describe("Session", () => {
+  it("同秒新建的對話保留完整 UUID", () => {
+    expect(newSessionId()).toMatch(/^\d{8}-\d{6}-[0-9a-f]{32}$/);
+  });
+
   it("每則訊息寫成一行 JSON", () => {
     const session = createSession(tempDir());
 

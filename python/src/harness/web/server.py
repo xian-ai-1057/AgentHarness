@@ -21,6 +21,8 @@
     POST   /api/v1/runs                  應用執行已發布的團隊版本
     GET    /api/v1/runs/{id}             應用查詢自己的任務
     DELETE /api/v1/runs/{id}             應用取消自己的任務
+    GET    /api/admin/capacity           對話容量與受理狀態（管理者）
+    PUT    /api/admin/capacity           暫停或恢復受理（管理者）
     GET    /api/admin/apps               應用清單（管理者）
     POST   /api/admin/apps               簽發應用金鑰（管理者）
     DELETE /api/admin/apps/{id}          撤銷應用金鑰（管理者）
@@ -487,13 +489,39 @@ def _session_routes(routes: web.RouteTableDef) -> None:
         info["features"]["officePdf"] = request.app[_OFFICE].available
         return _json(info)
 
+    # 限制同時掃描歷史的請求，讓其他對話與 SSE 能在批次間執行。
+    scans = asyncio.Semaphore(4)
+
+    async def browse(
+        request: web.Request, query: str | None = None
+    ) -> web.Response:
+        user = _user(request)
+        ws = _ws(request)
+        async with scans:
+            results = await ws.browse_sessions(user, query)
+            if ws.auth_mode == "accounts":
+                current = request.app[_ACCOUNTS].resolve_login(
+                    request.cookies.get(COOKIE)
+                )
+                if (
+                    not current
+                    or current.id != user.id
+                    or current.role != user.role
+                ):
+                    raise workspace_lib.WebError(
+                        401, "登入或權限已變更，請重新登入"
+                    )
+            return _json(results)
+
     @routes.get("/api/sessions")
     async def list_sessions(request: web.Request) -> web.Response:
-        return _json(_ws(request).list_sessions(_user(request)))
+        return await browse(request)
 
     @routes.post("/api/sessions")
     async def create_session(request: web.Request) -> web.Response:
         body = await _body(request)
+        _ws(request).check_admission()
+        await _ws(request).refresh_model_access(_user(request))
         summary = _ws(request).start_run(
             _user(request),
             _string(body, "text"),
@@ -555,7 +583,7 @@ def _session_routes(routes: web.RouteTableDef) -> None:
     @routes.get("/api/sessions/search")
     async def search_sessions(request: web.Request) -> web.Response:
         query = request.query.get("q", "")
-        return _json(_ws(request).search(_user(request), query))
+        return await browse(request, query)
 
     @routes.get(f"/api/sessions/{session_id}")
     async def get_session(request: web.Request) -> web.Response:
@@ -594,6 +622,8 @@ def _session_routes(routes: web.RouteTableDef) -> None:
     @routes.post(f"/api/sessions/{session_id}/messages")
     async def send(request: web.Request) -> web.Response:
         body = await _body(request)
+        _ws(request).check_admission()
+        await _ws(request).refresh_model_access(_user(request))
         summary = _ws(request).start_run(
             _user(request),
             _string(body, "text"),
@@ -605,6 +635,8 @@ def _session_routes(routes: web.RouteTableDef) -> None:
     @routes.post(f"/api/sessions/{session_id}/retry")
     async def retry(request: web.Request) -> web.Response:
         await _body(request)
+        _ws(request).check_admission()
+        await _ws(request).refresh_model_access(_user(request))
         summary = _ws(request).retry(_user(request), _id(request))
         return _json(summary, status=202)
 
@@ -614,6 +646,8 @@ def _session_routes(routes: web.RouteTableDef) -> None:
         instructions = body.get("instructions") or ""
         if not isinstance(instructions, str):
             raise workspace_lib.WebError(400, "instructions 必須是文字")
+        _ws(request).check_admission()
+        await _ws(request).refresh_model_access(_user(request))
         summary = _ws(request).compact(
             _user(request), _id(request), instructions
         )
@@ -818,6 +852,47 @@ def _account_routes(routes: web.RouteTableDef, mode: str) -> None:
     async def run_capacity(request: web.Request) -> web.Response:
         _require_admin(request)
         return _json(_ws(request).capacity.snapshot())
+
+    @routes.put("/api/admin/capacity")
+    async def set_admission(request: web.Request) -> web.Response:
+        _require_admin(request)
+        body = await _body(request)
+        if not local:
+            actor = request.app[_ACCOUNTS].resolve_login(
+                request.cookies.get(COOKIE)
+            )
+            if not actor or actor.id != _user(request).id or not actor.is_admin:
+                raise workspace_lib.WebError(403, "管理者權限已失效。")
+        enabled = body.get("draining")
+        if set(body) != {"draining", "revision"} or not isinstance(
+            enabled, bool
+        ):
+            raise workspace_lib.WebError(
+                400, "請提供 draining 布林值和 revision。"
+            )
+        capacity = _ws(request).capacity
+        if _string(body, "revision") != capacity.revision:
+            raise workspace_lib.WebError(
+                409, "受理狀態已變更，請更新後再操作。"
+            )
+        if capacity.draining != enabled:
+            # 與受理新回合同在一個 event loop。先寫入稽核，失敗時維持原狀。
+            snapshot = capacity.snapshot()
+            try:
+                _audit(
+                    request,
+                    "settings.drain" if enabled else "settings.resume",
+                    detail={
+                        "active": snapshot["active"],
+                        "queued": snapshot.get("queued", 0),
+                    },
+                )
+            except sqlite3.Error as exc:
+                raise workspace_lib.WebError(
+                    503, "無法寫入稽核，受理狀態未變更。"
+                ) from exc
+            capacity.set_draining(enabled)
+        return _json(capacity.snapshot())
 
     @routes.get("/api/admin/users")
     async def list_users(request: web.Request) -> web.Response:
@@ -1360,7 +1435,9 @@ def _service_routes(routes: web.RouteTableDef) -> None:
                 400, "text 必須是有效的 Unicode。"
             ) from exc
         ws = _ws(request)
-        await ws.refresh_model_access(user)
+        # 暫停時仍可查回已受理的任務。新鍵會由 start_run 拒絕。
+        if not ws.capacity.draining:
+            await ws.refresh_model_access(user)
         # 讀取內容及模型清單期間可能撤權。從這裡到寫入去重紀錄不可 await，
         # 確保同程序內第二個請求和背景任務都只能在交易結束後執行。
         if not store.active(user.id):
@@ -1381,7 +1458,7 @@ def _service_routes(routes: web.RouteTableDef) -> None:
                 except BaseException:
                     ws.stop(user, sid)
                     raise
-                reply = _json({"id": sid, "status": "running"}, status=202)
+                reply = _json(ws.service_result(user, sid), status=202)
             else:
                 reply = _json(ws.service_result(user, sid))
             reply.headers["Location"] = "/api/v1/runs/" + sid
@@ -1391,9 +1468,16 @@ def _service_routes(routes: web.RouteTableDef) -> None:
 
     @routes.get(one, name="service-get")
     async def result(request: web.Request) -> web.Response:
+        values = request.query.getall("waitSeconds", ["0"])
+        if len(values) != 1 or not re.fullmatch(r"[0-9]|10", values[0]):
+            raise workspace_lib.WebError(
+                400, "waitSeconds 必須是 0 到 10 的整數。"
+            )
         return _json(
-            _ws(request).service_result(
-                _service_user(request), request.match_info["run_id"]
+            await _ws(request).wait_service_result(
+                _service_user(request),
+                request.match_info["run_id"],
+                int(values[0]),
             )
         )
 
@@ -1734,6 +1818,8 @@ def _knowledge_eval_routes(routes: web.RouteTableDef, base: str) -> None:
     async def run_eval(request: web.Request) -> web.Response:
         base_id = request.match_info["base_id"]
         body = await _body(request)
+        if body.get("answerModel"):
+            await _ws(request).refresh_model_access(_user(request))
         started = _ws(request).start_eval(_user(request), base_id, body)
         _audit(
             request,

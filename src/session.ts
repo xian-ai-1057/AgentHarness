@@ -49,13 +49,13 @@ export class Session {
   }
 }
 
-/** 產生可依時間排序的識別碼，形如 20260101-120000-ab12cd。 */
+/** 產生可依時間排序的識別碼，時間後接完整 UUID 的 32 個十六進位字元。 */
 export function newSessionId(): string {
   const now = new Date();
   const pad = (value: number) => String(value).padStart(2, "0");
   const date = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
   const time = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-  return `${date}-${time}-${randomUUID().slice(0, 6)}`;
+  return `${date}-${time}-${randomUUID().replaceAll("-", "")}`;
 }
 
 /** 建立一個會寫入檔案的新 session。 */

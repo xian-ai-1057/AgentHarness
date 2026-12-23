@@ -1,9 +1,10 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelFn } from "../src/model.ts";
 import { loadProject } from "../src/project.ts";
+import * as sessions from "../src/session.ts";
 import type { ModelResponse } from "../src/types.ts";
 import type {
   Approval,
@@ -146,6 +147,40 @@ const writeCall = toolResponse([
 ]);
 
 describe("web：對話", () => {
+  it("新 ID 與舊紀錄或設定重複時不改寫原檔", async () => {
+    const { server, root, events, requests } = await start({
+      script: [textResponse("ok")],
+    });
+    const dir = join(root, ".harness", "sessions");
+    mkdirSync(dir, { recursive: true });
+    const meta = join(dir, "legacy.meta.json");
+    const history = join(dir, "saved.jsonl");
+    writeFileSync(meta, "{}");
+    writeFileSync(history, "original");
+    const make = (id: string) =>
+      new sessions.Session({ id, path: join(dir, `${id}.jsonl`) });
+    const spy = vi
+      .spyOn(sessions, "createSession")
+      .mockReturnValueOnce(make("legacy"))
+      .mockReturnValueOnce(make("saved"))
+      .mockReturnValue(make("fresh"));
+    try {
+      const created = await api<SessionSummary>(server, "POST", "/sessions", {
+        text: "a",
+      });
+      expect(created.data.id).toBe("fresh");
+      await events.waitFor("run_end");
+      expect(
+        (await api(server, "POST", "/sessions", { text: "b" })).status,
+      ).toBe(503);
+      expect(requests).toHaveLength(1);
+      expect(readFileSync(meta, "utf8")).toBe("{}");
+      expect(readFileSync(history, "utf8")).toBe("original");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("送出訊息後建立對話，串流回覆並存進紀錄", async () => {
     const { server, events } = await start({ script: [textResponse("你好")] });
 

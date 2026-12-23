@@ -193,6 +193,8 @@ async def test_error_timeout_and_stop(site, remote, text):
     if text != "cancel":
         result = s.model.requests[1]["messages"][-1]["content"]
         assert "外部 Agent" in result and "internal-error-details" not in result
+        if text == "slow":
+            assert "逾時" in result
     else:
         assert len(s.model.requests) == 1
 

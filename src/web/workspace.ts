@@ -510,14 +510,26 @@ export class Workspace {
     if (!this.project.agents[agent]) {
       throw new WebError(400, `沒有 ${agent} 這個 agent`);
     }
-    const session = createSession(this.project.sessionsDir);
-    mkdirSync(this.project.sessionsDir, { recursive: true });
-    writeFileSync(
-      metaPath(this.project.sessionsDir, session.id),
-      JSON.stringify({ agent }),
-      "utf8",
-    );
-    return this.track(session, agent, Date.now());
+    const dir = this.project.sessionsDir;
+    mkdirSync(dir, { recursive: true });
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const session = createSession(dir);
+      if (
+        this.states.has(session.id) ||
+        existsSync(join(dir, `${session.id}.jsonl`))
+      )
+        continue;
+      try {
+        writeFileSync(metaPath(dir, session.id), JSON.stringify({ agent }), {
+          flag: "wx",
+        });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
+        throw error;
+      }
+      return this.track(session, agent, Date.now());
+    }
+    throw new WebError(503, "無法分配新的對話識別碼，請稍後再試");
   }
 
   private find(id: string): SessionState | undefined {

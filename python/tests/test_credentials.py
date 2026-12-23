@@ -3,6 +3,7 @@
 import json
 import os
 import stat
+from unittest.mock import patch
 
 import pytest
 
@@ -12,10 +13,13 @@ from harness.builtin import files
 
 
 @pytest.fixture(autouse=True)
-def restore_env(monkeypatch):
+def restore_env():
     """測試會改動的環境變數，結束後恢復原狀。"""
-    for name in ("DEMO_API_KEY", "HARNESS_BASE_URL"):
-        monkeypatch.delenv(name, raising=False)
+    # credentials.update 也會寫入原本不存在的變數。
+    with patch.dict(os.environ):
+        for name in ("DEMO_API_KEY", "HARNESS_BASE_URL"):
+            os.environ.pop(name, None)
+        yield
 
 
 def _mode(path):

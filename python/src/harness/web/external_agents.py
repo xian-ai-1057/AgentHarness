@@ -70,7 +70,9 @@ class Endpoint(pydantic.BaseModel):
                 headers=headers,
                 exact_url=True,
                 startup_timeout_seconds=min(startup, self.timeoutSeconds),
-                timeout_seconds=self.timeoutSeconds,
+                # Web 層先依核可期限取消。避免 SDK 的讀取逾時同時觸發，
+                # 讓背景連線有時間送出取消通知，讀取上限只用作備援。
+                timeout_seconds=self.timeoutSeconds + 2,
             )
         except Exception:
             raise ValueError(

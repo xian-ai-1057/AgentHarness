@@ -128,11 +128,18 @@ function ReviewRow({
   const a = row.agent;
   const title = `${a.name} · v${row.version}`;
   const pending = row.status === "pending";
+  const changed =
+    !row.toolReview ||
+    row.toolReview.some(
+      (t) => t.missing || t.added.length || t.unavailable.length,
+    );
   const button = (act: ReviewAction) => (
     <button
       type="button"
       className={`btn btn-sm ${act === "approve" ? "btn-accent" : "btn-outline"}`}
-      disabled={(act === "approve" || act === "restore") && !groups[group]}
+      disabled={
+        (act === "approve" || act === "restore") && (changed || !groups[group])
+      }
       onClick={() => setAction(act)}
     >
       {labels[act]}
@@ -144,6 +151,9 @@ function ReviewRow({
         <summary>
           <strong>{title}</strong> · {statuses[row.status]}
           {row.groupId && ` · ${groups[row.groupId] ?? "群組已刪除"}`}
+          {changed && (
+            <strong> · {row.toolReview ? "工具異動" : "缺少工具清單"}</strong>
+          )}
           <span className="member-meta release-author">
             {row.author} 送審於 {formatTime(row.submittedAt)}
             {row.reviewer && ` · 審核者 ${row.reviewer}`}
@@ -163,6 +173,37 @@ function ReviewRow({
           <br />
           技能　{a.skills.join("、") || "無"}
         </p>
+        {row.toolReview?.map((t) => (
+          <div key={t.source}>
+            <strong>
+              {t.source.startsWith("skill:") ? "技能" : "工具組"}「
+              {t.source.slice(t.source.indexOf(":") + 1)}」送審工具
+            </strong>
+            <div>{t.submitted.join("、") || "無"}</div>
+            {t.missing ? (
+              <div>來源已停用或移除</div>
+            ) : (
+              <>
+                {t.added.length > 0 && (
+                  <div>新增，未授權　{t.added.join("、")}</div>
+                )}
+                {t.unavailable.length > 0 && (
+                  <div>已變更或移除，停用中　{t.unavailable.join("、")}</div>
+                )}
+              </>
+            )}
+          </div>
+        ))}
+        {changed && (
+          <p className="inline-error">
+            {row.toolReview
+              ? "目前只允許與送審時一致的工具。"
+              : "舊版沒有送審清單，已停用工具組和技能附帶的工具。"}
+            {pending
+              ? "請退回後重新送審。"
+              : "如需使用目前的工具，請重新送審。"}
+          </p>
+        )}
         <div className="agent-card-actions">
           {own && (pending || row.status === "retired") ? (
             <span className="subtle">請另一位管理者處理自己的版本。</span>

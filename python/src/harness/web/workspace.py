@@ -48,6 +48,7 @@ import shutil
 import sys
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable
 from collections.abc import Iterator
 from typing import Any
@@ -92,6 +93,7 @@ from harness.web import knowledge_admin
 from harness.web import knowledge_eval as eval_web
 from harness.web import mcp_admin
 from harness.web import migration
+from harness.web import model_access
 from harness.web import personal_knowledge as personal_lib
 from harness.web import releases
 from harness.web import services
@@ -163,11 +165,6 @@ _CONTEXT_WINDOW_TIMEOUT = 5
 _COMPACT_INSTRUCTIONS_LIMIT = 2000
 # 手動壓縮時對話太短、沒有可以壓縮的內容。
 NOTHING_TO_COMPACT = "nothing_to_compact"
-# 向模型中台查詢這個人能用哪些模型：結果保留多久、查不到時多久後再查、
-# 最多等多久（讀取專案資訊時會等它）。
-MODEL_ACCESS_TTL = 300
-_MODEL_ACCESS_RETRY = 60
-_MODEL_ACCESS_TIMEOUT = 5
 _LOG = logging.getLogger(__name__)
 _SESSION_ID = re.compile(r"^[\w-]+$")
 # subagent 步驟的結果只是給人瀏覽的，太長的部分不保留。
@@ -175,6 +172,9 @@ _SUBAGENT_RESULT_LIMIT = 4000
 _CUSTOM_TITLE_LIMIT = 100
 # 批次刪除或移動時，一次最多幾段對話。
 _BULK_LIMIT = 500
+# 帳號模式僅常駐最近使用的閒置全文，執行中與排隊中的回合另計。
+_IDLE_HISTORY_LIMIT = 128
+_SCAN_BATCH = 4
 _SEARCH_LIMIT = 30
 _RECENT_LIMIT = 20
 _SNIPPET_LENGTH = 60
@@ -217,11 +217,32 @@ class _Pending:
     future: asyncio.Future
 
 
+@dataclasses.dataclass(frozen=True)
+class _StoredHistory:
+    """留在帳號目錄的全文。清單只需知道上次轉交給哪個 agent。"""
+
+    id: str
+    path: pathlib.Path
+    active_agent: str
+    count: int
+    modified: int
+
+    def read(self) -> sessions_lib.Session:
+        try:
+            if self.path.stat().st_mtime_ns == self.modified:
+                session = sessions_lib.load(self.path.parent, self.id)
+                if len(session.messages) == self.count:
+                    return session
+        except OSError as error:
+            raise WebError(503, "無法讀取對話紀錄，請稍後再試") from error
+        raise WebError(409, "對話紀錄已變動，請管理者確認檔案後重新載入服務")
+
+
 @dataclasses.dataclass
 class _State:
     """一段對話的執行狀態。agent 是起始的 agent。"""
 
-    session: sessions_lib.Session
+    history: sessions_lib.Session | _StoredHistory
     agent: str
     title: str
     updated_at: float
@@ -239,6 +260,7 @@ class _State:
     mode: str | None = None
     approvals: dict[str, _Pending] = dataclasses.field(default_factory=dict)
     task: asyncio.Task | None = None
+    queued_text: str | None = None
     # subagent 內部呼叫的工具，依上層 ask_<名稱> 呼叫的 id 分組。
     # subagent 的對話不存檔，這裡只保留到伺服器重新啟動。
     subagent_steps: dict[str, list[dict[str, Any]]] = dataclasses.field(
@@ -286,6 +308,12 @@ class _State:
     routed_model: str | None = None
     # 這一輪的資料分級紀錄（沒有啟用時為 None）。
     tracker: classification_lib.Tracker | None = None
+
+    @property
+    def session(self) -> sessions_lib.Session:
+        # _require 在操作單一對話前取回全文。執行、排隊及工具核准期間不可換出。
+        assert isinstance(self.history, sessions_lib.Session)
+        return self.history
 
 
 class Workspace:
@@ -357,6 +385,7 @@ class Workspace:
         )
         self._model_fn = model_fn or llm.complete
         self._states: dict[str, _State] = {}
+        self._idle: OrderedDict[str, _State] = OrderedDict()
         # close() 停下的對話保留「執行中」的記錄，下次啟動時標成中斷。
         self._closing = False
         # 每個訂閱者只收到自己對話的事件，以使用者識別碼記下是誰。
@@ -378,8 +407,7 @@ class Workspace:
         self._builtin_skills = project_lib.builtin_skills()
         # 個人 skill 的快取：使用者識別碼 → skills（網頁上改過時清掉）。
         self._personal_skill_cache: dict[str, dict[str, skills_lib.Skill]] = {}
-        # 模型中台回覆的「這個人能用的模型」：使用者識別 → (到期時間, 名稱)。
-        self._model_access: dict[str, tuple[float, frozenset[str] | None]] = {}
+        self._model_access = model_access.ModelAccess()
         # 從端點查到的各模型上下文上限（對話壓縮用）與查詢的時間。
         self._detected_windows: dict[str, int] = {}
         self._windows_checked = 0.0
@@ -762,6 +790,7 @@ class Workspace:
             if state.task is not None:
                 state.stop_notice = ACCOUNT_CHANGED_NOTICE
                 state.task.cancel()
+            self._idle.pop(session_id, None)
             del self._states[session_id]
         if self._groups is not None:
             self._groups.remove_member(user.id)
@@ -780,7 +809,7 @@ class Workspace:
                 ignore_errors=True,
             )
         self._personal_skill_cache.pop(user.id, None)
-        self._model_access.pop(user.username, None)
+        self._model_access.remove(user.id)
         if self.auth_mode != "local":
             for directory in (
                 migration.user_dir(self.project.root, user.id),
@@ -1956,7 +1985,7 @@ class Workspace:
                 )
             return model_fn(model, messages, tools, params)
 
-        return call
+        return self._guard_model(user, call, routed=policy is not None)
 
     def _eval_finished(self, base_id: str, run: dict[str, Any]) -> None:
         if self.on_eval_finished is not None:
@@ -2003,7 +2032,7 @@ class Workspace:
         if policy is None:
             state.tracker = None
             classification_lib.set_tracker(None)
-            return self._model_fn
+            return self._guard_model(user, self._model_fn, routed=False)
         if state.classification and policy.rank(state.classification) < 0:
             raise classification_lib.ClassificationError(
                 "原對話的資料等級已不存在，請先請管理者確認設定。"
@@ -2024,13 +2053,14 @@ class Workspace:
             self._keep_classification(state)
             self._touch(state)
 
-        return classification_lib.routed_model_fn(
+        routed = classification_lib.routed_model_fn(
             self._model_fn,
             tracker,
             lambda: self._routing_candidates(user),
             on_route,
             permitted=lambda: self._allowed_models(user),
         )
+        return self._guard_model(user, routed, routed=True)
 
     def _routed_compaction(
         self,
@@ -2374,6 +2404,9 @@ class Workspace:
         """這個人所有的對話，最近有動靜的排前面。"""
         for session_id in sessions_lib.list_ids(self._sessions_dir(user.id)):
             self._find(user.id, session_id)
+        return self._loaded_states(user)
+
+    def _loaded_states(self, user: accounts_lib.User) -> list[_State]:
         own = [s for s in self._states.values() if s.owner == user.id]
         return sorted(own, key=lambda state: -state.updated_at)
 
@@ -2386,9 +2419,16 @@ class Workspace:
             WebError: 找不到這段對話（或它是別人的）。
         """
         state = self._require(user, session_id)
+        messages = state.session.messages
+        if state.queued_text is not None:
+            # 在等待畫面保留送出的內容。通過輸入防護後才會寫入對話。
+            messages = [
+                *messages,
+                {"role": "user", "content": state.queued_text},
+            ]
         return {
             "summary": self._summary(state),
-            "messages": state.session.messages,
+            "messages": messages,
             "partial": state.partial,
             "approvals": [item.approval for item in state.approvals.values()],
             "mode": state.mode,
@@ -2397,6 +2437,23 @@ class Workspace:
             "feedback": state.feedback,
             "replyModels": state.reply_models,
         }
+
+    async def wait_service_result(
+        self, user: services.ServiceUser, sid: str, seconds: int
+    ) -> dict[str, Any]:
+        """只等待本應用尚在執行的任務，查詢取消或逾時都不停止任務。"""
+        state = self._states.get(sid)
+        if (
+            seconds
+            and state is not None
+            and state.owner == user.id
+            and state.agent == user.agent
+            and state.task is not None
+        ):
+            await asyncio.wait([state.task], timeout=seconds)
+            if not self._live_active(user):
+                raise WebError(401, "應用授權已失效。")
+        return self.service_result(user, sid)
 
     def service_result(
         self, user: services.ServiceUser, sid: str
@@ -2410,7 +2467,14 @@ class Workspace:
         result = {"id": sid, "status": state.status}
         if state.task is not None:
             result["status"] = "running"
-        elif state.stop_reason == INTERRUPTED_STOP_REASON:
+            if state.activity == {"kind": "queued"}:
+                result["queued"] = True
+        elif state.stop_reason == "queue_timeout":
+            result["code"] = "queue_timeout"
+        elif state.stop_reason in (
+            INTERRUPTED_STOP_REASON,
+            "queue_interrupted",
+        ):
             result["status"] = "interrupted"
         elif state.status == "done" and state.stop_reason == "end_turn":
             # 推論端回報用量時，最後一筆可能是框架的 usage 紀錄。
@@ -2604,7 +2668,8 @@ class Workspace:
         self._check_capacity(user)
         state.compact_request = instructions
         self._start(state, None, user, folder)
-        self._set_activity(state, {"kind": "compacting"})
+        if state.activity != {"kind": "queued"}:
+            self._set_activity(state, {"kind": "compacting"})
         return self._summary(state)
 
     async def _compact_now(
@@ -2697,6 +2762,7 @@ class Workspace:
         _meta_path(state.session.path.parent, session_id).unlink(
             missing_ok=True
         )
+        self._idle.pop(session_id, None)
         del self._states[session_id]
         self._send(state, {"type": "session_deleted", "sessionId": session_id})
 
@@ -2854,6 +2920,34 @@ class Workspace:
         self._send(state, {"type": "session", "summary": summary})
         return summary
 
+    async def browse_sessions(
+        self, user: accounts_lib.User, query: str | None = None
+    ) -> list[dict[str, Any]]:
+        """網頁歷史清單或搜尋。分段讀取，避免多人的長紀錄卡住回覆串流。
+
+        query 為 None 時回完整清單，空字串取最近 20 筆，其他文字依
+        標題與使用者及 agent 的訊息比對，最多 30 筆。
+        """
+        for index, sid in enumerate(
+            sessions_lib.list_ids(self._sessions_dir(user.id)), start=1
+        ):
+            self._find(user.id, sid)
+            if index % _SCAN_BATCH == 0:
+                await asyncio.sleep(0)
+        states = self._loaded_states(user)
+        if query is None:
+            return [self._summary(state) for state in states]
+        results = []
+        for batch in self._search_batches(states, query):
+            results.extend(batch)
+            await asyncio.sleep(0)
+        # 交還事件迴圈後，其他分頁可能剛好刪除了先前命中的對話。
+        return [
+            row
+            for state, row in results
+            if self._states.get(row["id"]) is state
+        ]
+
     def search(
         self, user: accounts_lib.User, query: str
     ) -> list[dict[str, Any]]:
@@ -2871,22 +2965,44 @@ class Workspace:
             命中訊息內容時附上含關鍵字的一小段文字。
         """
         states = self._own_states(user)
+        return [
+            row
+            for batch in self._search_batches(states, query)
+            for _, row in batch
+        ]
+
+    def _search_batches(
+        self, states: list[_State], query: str
+    ) -> Iterator[list[tuple[_State, dict[str, Any]]]]:
+        """每掃描一小批即交回控制權，即使都未命中。"""
         query = query.strip()
         if not query:
-            return [_search_result(s, self._title(s)) for s in states][
-                :_RECENT_LIMIT
+            yield [
+                (s, _search_result(s, self._title(s)))
+                for s in states[:_RECENT_LIMIT]
             ]
+            return
         pattern = re.compile(re.escape(query), re.IGNORECASE)
-        results = []
-        for state in states:
-            title = self._title(state)
-            snippet = _find_snippet(state.session.messages, pattern)
-            if snippet is None and not pattern.search(title):
-                continue
-            results.append(_search_result(state, title, snippet))
-            if len(results) >= _SEARCH_LIMIT:
-                break
-        return results
+        found = 0
+        for start in range(0, len(states), _SCAN_BATCH):
+            batch = []
+            for state in states[start : start + _SCAN_BATCH]:
+                if self._states.get(state.history.id) is not state:
+                    continue
+                title = self._title(state)
+                # 搜尋逐筆讀取，避免把整個帳號的對話重新塞回快取。
+                history = state.history
+                if isinstance(history, _StoredHistory):
+                    history = history.read()
+                snippet = _find_snippet(history.messages, pattern)
+                if snippet is None and not pattern.search(title):
+                    continue
+                batch.append((state, _search_result(state, title, snippet)))
+                found += 1
+                if found >= _SEARCH_LIMIT:
+                    yield batch
+                    return
+            yield batch
 
     def set_options(
         self, user: accounts_lib.User, session_id: str, changes: dict[str, Any]
@@ -3203,14 +3319,22 @@ class Workspace:
         await self.evals.close()
         await self.mcp.close()
 
-    def _check_capacity(self, user: accounts_lib.User) -> None:
-        # 到 _start 登記前沒有 await。拒絕時不能新增對話、補寫工具紀錄或改標題。
+    def check_admission(self) -> None:
         if self._closing:
             raise WebError(503, "服務正在關閉")
+        if self.capacity.draining:
+            self.capacity.rejected_draining += 1
+            raise WebError(503, "維護期間暫停受理新回合，請稍後再試")
+
+    def _check_capacity(self, user: accounts_lib.User) -> None:
+        # 等待模型清單時管理者可能開始維護。從這裡到登記名額不可 await。
+        self.check_admission()
         status = self.capacity.rejection(
             user.id, app=isinstance(user, services.ServiceUser)
         )
         if status == 429:
+            if self.capacity.max_queued:
+                raise WebError(status, "你的排隊名額已滿，請稍後再試")
             raise WebError(status, "你的執行中對話已達上限，請稍後再試")
         if status == 503:
             raise WebError(status, "目前對話已滿，請稍後再試")
@@ -3223,6 +3347,7 @@ class Workspace:
         folder: folders_lib.Folder,
     ) -> None:
         """設定好執行中的狀態，再把執行放進背景。"""
+        self._idle.pop(state.session.id, None)
         state.run_user = user
         state.run_folder = folder
         state.stop_notice = None
@@ -3235,16 +3360,32 @@ class Workspace:
         state.tool_errors = 0
         state.stop_reason = None
         state.partial = ""
-        # 記下「執行中」，伺服器在這一輪結束前停掉時，下次啟動才知道。
-        self._save_meta(state)
-        self._emit(
-            {"type": "run_start", "sessionId": state.session.id, "text": text}
+        slot = self.capacity.start(
+            user.id, app=isinstance(user, services.ServiceUser)
         )
-        self._touch(state)
-        state.task = asyncio.get_running_loop().create_task(
-            self._execute(state, text)
-        )
-        self.capacity.start(user.id)
+        try:
+            if slot.ready is not None:
+                state.activity = {"kind": "queued"}
+                state.queued_text = text
+            self._save_meta(state)
+            self._emit(
+                {
+                    "type": "run_start",
+                    "sessionId": state.session.id,
+                    "text": text,
+                }
+            )
+            self._touch(state)
+            state.task = asyncio.get_running_loop().create_task(
+                self._execute(state, text, slot)
+            )
+        except BaseException:
+            self.capacity.finish(slot)
+            state.queued_text = None
+            state.status = "error"
+            state.activity = None
+            state.compact_request = None
+            raise
         expiry = None
         if isinstance(user, services.ServiceUser):
             expiry = asyncio.get_running_loop().call_later(
@@ -3254,7 +3395,7 @@ class Workspace:
         def finished(task: asyncio.Task) -> None:
             if expiry is not None:
                 expiry.cancel()
-            self.capacity.finish(user.id)
+            self.capacity.finish(slot)
             # create_task 後立刻取消時，coroutine 連 finally 都不會進入。
             if state.task is task and task.cancelled():
                 state.status = "stopped"
@@ -3267,17 +3408,46 @@ class Workspace:
 
         state.task.add_done_callback(finished)
 
-    async def _execute(self, state: _State, text: str | None) -> None:
+    async def _execute(
+        self, state: _State, text: str | None, slot: capacity.Slot
+    ) -> None:
         session_id = state.session.id
         project = self.project
         user = state.run_user or accounts_lib.LOCAL_USER
         folder = state.run_folder
         assert folder is not None
         try:
+            if slot.ready is not None:
+                if not await self.capacity.wait(slot):
+                    state.status = "stopped"
+                    state.stop_reason = "queue_timeout"
+                    state.notice = "排隊逾時，尚未執行，請重新送出。"
+                    self._emit({"type": "run_stopped", "sessionId": session_id})
+                    return
+                if self._closing or not self._live_active(user, same_role=True):
+                    state.stop_notice = ACCOUNT_CHANGED_NOTICE
+                    raise asyncio.CancelledError
+                await self.refresh_model_access(user)
+                if self._closing or not self._live_active(user, same_role=True):
+                    state.stop_notice = ACCOUNT_CHANGED_NOTICE
+                    raise asyncio.CancelledError
+                folder = self._run_folder(user, state.options["folder"])
+                state.run_folder = folder
+                state.queued_text = None
+                kind = (
+                    "compacting"
+                    if state.compact_request is not None
+                    else "thinking"
+                )
+                self._set_activity(state, {"kind": kind})
+                self._save_meta(state)
             # 只在同步組裝 agent 時重用同一次權限讀取。不可跨 await、
             # 跨回合或沿用到工具執行時的即時權限判斷。
             self._setup_access = (user, self._access(user))
             try:
+                # 團隊版本由 _run_agent 再次核對發布狀態與群組。
+                if slot.ready is not None and not releases.is_team(state.agent):
+                    self._check_run_allowed(user, state.agent)
                 agent = self._run_agent(state)
                 viewer = self._ontology_viewer(user)
                 model_fn = self._classified_model_fn(state, user)
@@ -3347,6 +3517,8 @@ class Workspace:
             self._finish_run(state)
 
     def _finish_run(self, state: _State) -> None:
+        state.queued_text = None
+        state.compact_request = None
         self._keep_classification(state)
         state.task = None
         for pending in list(state.approvals.values()):
@@ -3362,6 +3534,8 @@ class Workspace:
         # 應用只查結果，每次呼叫都是新對話。完成後釋放完整的工具歷史。
         if isinstance(state.run_user, services.ServiceUser):
             self._states.pop(state.session.id, None)
+        elif not self._closing:
+            self._cache_idle(state)
 
     def _handle(self, state: _State, event: datatypes.Event) -> None:
         """把主迴圈的事件轉成給瀏覽器的事件。"""
@@ -3544,14 +3718,20 @@ class Workspace:
             lambda: self._live_active(user),
         )
 
-    def _live_active(self, user: accounts_lib.User) -> bool:
+    def _live_active(
+        self, user: accounts_lib.User, *, same_role: bool = False
+    ) -> bool:
         """這個帳號現在還能用嗎（沒有被停用或刪除，包括從指令列改的）。"""
         if isinstance(user, services.ServiceUser):
             return self.services is not None and self.services.active(user.id)
         if self._users is None:
             return True
         current = self._users(user.id)
-        return current is not None and not current.disabled
+        return (
+            current is not None
+            and not current.disabled
+            and (not same_role or current.role == user.role)
+        )
 
     def _live_admin(self, user: accounts_lib.User) -> bool:
         """這個人現在是不是管理者（停用或刪除的帳號都不是）。"""
@@ -4054,7 +4234,9 @@ class Workspace:
             return access
         # 設定的模型一個都不在中台的清單裡，多半是名稱寫法不同（例如中台
         # 用萬用字元開放）：不過濾，由中台在呼叫時把關。
-        if not any(item["name"] in models for item in self._model_options()):
+        if not self._model_access.required and not any(
+            item["name"] in models for item in self._model_options()
+        ):
             return access
         return dataclasses.replace(access, models=models)
 
@@ -4101,60 +4283,40 @@ class Workspace:
         )
 
     async def refresh_model_access(self, user: accounts_lib.User) -> None:
-        """向模型中台查詢這個人可以使用哪些模型，記下來給模型選單使用。
-
-        連 OpenAI 相容端點（LiteLLM Proxy）時，用這個人的身分（帳號模式
-        附 x-litellm-end-user-id）讀 GET /models：LiteLLM 依金鑰、團隊與
-        使用者的設定只列出能用的模型。結果保留 MODEL_ACCESS_TTL 秒。
-
-        查不到（中台沒有回應、不支援列出模型）或清單是空的時不限制，
-        真正的把關仍在中台：沒有權限的請求會被拒絕，並顯示看得懂的說明
-        （見 llm.explain_error）。直接連供應商時什麼都不做。
-        """
+        """送出前及選單讀取時更新中台清單，等待期間可能發生撤權。"""
         if not providers.uses_endpoint():
             return
-        key = user.username if self.auth_mode == "accounts" else ""
-        cached = self._model_access.get(key)
-        now = time.monotonic()
-        if cached is not None and cached[0] > now:
-            return
-        caller = self._caller(user, "", "")
-        headers = (
-            {llm.END_USER_HEADER: caller.headers()[llm.END_USER_HEADER]}
-            if caller is not None
-            else None
+        waited = await self._model_access.refresh(
+            user.id, self._caller(user, "", "")
         )
-        try:
-            found = await asyncio.wait_for(
-                model_catalog.list_models(
-                    providers.ENDPOINT, extra_headers=headers
-                ),
-                _MODEL_ACCESS_TIMEOUT,
-            )
-        # 查不到時照常使用，只是模型選單不過濾；原因記在伺服器的紀錄裡。
-        except Exception as error:  # noqa: BLE001
-            _LOG.warning("向模型中台查詢可用的模型失敗：%s", error)
-            self._model_access[key] = (now + _MODEL_ACCESS_RETRY, None)
-            return
-        names = {item.name for item in found}
-        # 設定裡可以寫成 litellm_proxy/<名稱>，兩種寫法都算。
-        names |= {llm.PROXY_PREFIX + name for name in names}
-        self._model_access[key] = (
-            now + MODEL_ACCESS_TTL,
-            frozenset(names) if names else None,
-        )
+        if waited and not self._live_active(user, same_role=True):
+            raise WebError(401, "身分或權限已變更，請重新登入。")
 
     def _allowed_models(self, user: accounts_lib.User) -> frozenset[str] | None:
-        """模型中台最近一次回覆的可用模型；沒有查過或查不到時為 None。"""
-        if not providers.uses_endpoint():
-            return None
-        key = user.username if self.auth_mode == "accounts" else ""
-        cached = self._model_access.get(key)
-        return cached[1] if cached is not None else None
+        return self._model_access.allowed(user.id)
+
+    def _guard_model(
+        self, user: accounts_lib.User, call: llm.ModelFn, *, routed: bool
+    ) -> llm.ModelFn:
+        """工具、核准、壓縮與評測都可能跨越快取期限。先更新再決定分級路由。"""
+
+        async def guarded(model, messages, tools, params):
+            await self.refresh_model_access(user)
+            if not routed and self._model_access.required:
+                allowed = self._allowed_models(user)
+                if not allowed or model not in allowed:
+                    raise classification_lib.ClassificationError(
+                        "中台未開放這個模型，已經停止。"
+                    )
+            async for item in call(model, messages, tools, params):
+                yield item
+
+        return guarded
 
     def forget_model_access(self) -> None:
         """模型連線或模型清單改了：下次重新向模型中台查詢。"""
         self._model_access.clear()
+        self._detected_windows = {}
         self._windows_checked = 0.0
 
     async def _context_windows(self) -> dict[str, int]:
@@ -4169,11 +4331,14 @@ class Workspace:
             return self._detected_windows
         self._windows_checked = now
         try:
-            self._detected_windows = await asyncio.wait_for(
+            detected = await asyncio.wait_for(
                 model_catalog.context_windows(), _CONTEXT_WINDOW_TIMEOUT
             )
         except (TimeoutError, model_catalog.CatalogError) as error:
             _LOG.info("查不到端點上模型的上下文上限：%s", error)
+        else:
+            if self._windows_checked == now:
+                self._detected_windows = detected
         return self._detected_windows
 
     async def _run_compaction(self) -> compaction_lib.Compaction | None:
@@ -4367,9 +4532,37 @@ class Workspace:
         if not self._live_admin(user):
             raise WebError(403, "只有管理者可以審核")
         return {
-            "releases": self._release_store().history(),
+            "releases": self._release_store().history(self._tool_manifest()),
             "groups": self.group_names(),
         }
+
+    def _tool_manifest(
+        self, item: user_agents_lib.UserAgent | None = None
+    ) -> releases.Manifest:
+        """送審只記所選來源。管理頁一次比對所有版本，共用同一份清單。"""
+        sets = self.project.toolsets
+        skills = self._available_skills()
+        result = {}
+        for name in item.toolsets if item else sets:
+            url = self.mcp.server_url(name)
+            result["toolset:" + name] = {
+                tool.name: releases.fingerprint(tool, url)
+                for tool in sets.get(name, [])
+            }
+        for name in item.skills if item else skills:
+            if name in skills:
+                result["skill:" + name] = {
+                    tool.name: releases.fingerprint(tool)
+                    for tool in skills[name][0].tools
+                }
+        return result
+
+    def _check_release(
+        self, user: accounts_lib.User, item: releases.Snapshot
+    ) -> None:
+        self._check_shared(user, item)
+        if item.manifest != self._tool_manifest(item):
+            raise WebError(409, "送審工具清單缺漏或已變更，請由作者重新送審。")
 
     def _check_shared(
         self, user: accounts_lib.User, item: user_agents_lib.UserAgent
@@ -4390,7 +4583,7 @@ class Workspace:
             raise WebError(409, "草稿已變更，請重新整理後再送審。")
         self._check_shared(user, item)
         with _user_agent_errors():
-            store.submit(user, item, address)
+            store.submit(user, item, address, self._tool_manifest(item))
         self._emit({"type": "project"}, user.id)
 
     def review_agent(
@@ -4408,7 +4601,7 @@ class Workspace:
                 rid,
                 body,
                 address,
-                lambda item: self._check_shared(user, item),
+                lambda item: self._check_release(user, item),
             )
         if withdrawn:
             for state in self._states.values():
@@ -4501,9 +4694,14 @@ class Workspace:
         """
         project = self.project
         tools: dict[str, tools_lib.Tool] = {}
+        snapshot = record if isinstance(record, releases.Snapshot) else None
         for set_name in record.toolsets:
+            url = self.mcp.server_url(set_name)
             for item in project.toolsets.get(set_name, []):
-                tools[item.name] = item
+                if snapshot is None or snapshot.allows(
+                    "toolset:" + set_name, item, url
+                ):
+                    tools[item.name] = item
         bases = [
             project.knowledge_bases[base_id]
             for base_id in record.knowledge_bases
@@ -4516,6 +4714,18 @@ class Workspace:
         chosen_skills = [
             available[name][0] for name in record.skills if name in available
         ]
+        if snapshot is not None:
+            chosen_skills = [
+                dataclasses.replace(
+                    skill,
+                    tools=[
+                        t
+                        for t in skill.tools
+                        if snapshot.allows("skill:" + skill.name, t)
+                    ],
+                )
+                for skill in chosen_skills
+            ]
         model = record.model
         if model is not None and model not in {
             item["name"] for item in self._model_options()
@@ -5378,14 +5588,27 @@ class Workspace:
         self, user: accounts_lib.User, agent: str, *, persist: bool = True
     ) -> _State:
         """建立已由 _check_run_allowed 驗證的對話。"""
-        if isinstance(user, services.ServiceUser):
-            sid = uuid.uuid4().hex
-            path = self._sessions_dir(user.id) / f"{sid}.jsonl"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch(exist_ok=False)
+        directory = self._sessions_dir(user.id)
+        directory.mkdir(parents=True, exist_ok=True)
+        # 事件依 session id 尋找擁有者，不得取代另一帳號已登記的狀態。
+        # 也不能沿用尚未載入的歷史檔，包含只有 meta 的舊對話。
+        for _ in range(4):
+            sid = (
+                uuid.uuid4().hex
+                if isinstance(user, services.ServiceUser)
+                else sessions_lib.new_id()
+            )
+            if sid in self._states or _meta_path(directory, sid).exists():
+                continue
+            path = directory / f"{sid}.jsonl"
+            try:
+                path.touch(exist_ok=False)
+            except FileExistsError:
+                continue
             session = sessions_lib.Session(sid, path)
+            break
         else:
-            session = sessions_lib.create(self._sessions_dir(user.id))
+            raise WebError(503, "無法分配新的對話識別碼，請稍後再試")
         state = self._track(session, agent, _now(), user.id)
         if persist:
             self._save_meta(state)
@@ -5411,7 +5634,41 @@ class Workspace:
         )
         _restore_meta(state, meta)
         self._mark_interrupted(state, meta)
+        self._cache_idle(state)
         return state
+
+    def _cache_idle(self, state: _State) -> None:
+        # 本機模式和 CLI 共用同一份檔案。應用任務另有獨立的結果讀取流程。
+        if (
+            self.auth_mode != "accounts"
+            or state.owner.startswith(services.PREFIX)
+            or state.task is not None
+        ):
+            return
+        sid = state.session.id
+        if self._states.get(sid) is not state:
+            return
+        self._idle[sid] = state
+        self._idle.move_to_end(sid)
+        if len(self._idle) <= _IDLE_HISTORY_LIMIT:
+            return
+        _, old = self._idle.popitem(last=False)
+        session = old.session
+        path = session.path
+        if path is None or len(session.messages) != session.saved_count:
+            return
+        try:
+            modified = path.stat().st_mtime_ns
+        except OSError:
+            # 檔案異常時保留記憶體中的紀錄，不影響其他帳號。
+            return
+        active = old.agent
+        if not user_agents_lib.is_key(active):
+            entry = self.project.agents[active]
+            active = delegation.active_agent(entry, session.messages).name
+        old.history = _StoredHistory(
+            session.id, path, active, len(session.messages), modified
+        )
 
     def _mark_interrupted(self, state: _State, meta: dict[str, Any]) -> None:
         """伺服器在這段對話執行到一半時停掉的話，把它標成被中斷。
@@ -5420,6 +5677,11 @@ class Workspace:
         也保留）；更早的版本沒有這個記錄，就看紀錄裡有沒有還沒有結果的
         工具呼叫。只在還有東西可以接著做時才標記。
         """
+        if meta.get("queued") is True:
+            state.status = "stopped"
+            state.stop_reason = "queue_interrupted"
+            state.notice = "排隊時服務中斷，未自動重送，請重新送出。"
+            return
         messages = state.session.messages
         running = meta.get("running") is True
         if not running and not loop.dangling_tool_calls(messages):
@@ -5433,6 +5695,10 @@ class Workspace:
     def _save_meta(self, state: _State) -> None:
         """把起始 agent、名稱、選項、評價、回覆的模型與允許過的工具存檔。"""
         meta: dict[str, Any] = {"agent": state.agent}
+        if state.activity == {"kind": "queued"}:
+            meta["queued"] = True
+        if state.stop_reason == "queue_timeout":
+            meta["queueTimeout"] = True
         if state.owner.startswith(services.PREFIX) and state.task is None:
             meta["serviceStatus"] = state.status
             meta["serviceStop"] = state.stop_reason
@@ -5467,7 +5733,7 @@ class Workspace:
             or state.stop_reason == INTERRUPTED_STOP_REASON
         ):
             meta["running"] = True
-        _write_meta(state.session.path.parent, state.session.id, meta)
+        _write_meta(state.history.path.parent, state.history.id, meta)
 
     def _title(self, state: _State) -> str:
         return state.custom_title or state.title
@@ -5477,6 +5743,9 @@ class Workspace:
         state = self._find(user.id, session_id)
         if state is None:
             raise WebError(404, f"找不到對話：{session_id}")
+        if isinstance(state.history, _StoredHistory):
+            state.history = state.history.read()
+        self._cache_idle(state)
         return state
 
     def _track(
@@ -5497,7 +5766,7 @@ class Workspace:
             (m for m in session.messages if m.get("role") == "user"), None
         )
         state = _State(
-            session=session,
+            history=session,
             agent=agent_name,
             title=_title(first.get("content") or "") if first else _UNTITLED,
             updated_at=updated,
@@ -5533,6 +5802,8 @@ class Workspace:
                 else self._user_agent(state.agent)
             )
             label = own.name if own is not None else state.agent_label
+        elif isinstance(state.history, _StoredHistory):
+            active_name = state.history.active_agent
         else:
             entry = self.project.agents[state.agent]
             active_name = delegation.active_agent(
@@ -5540,7 +5811,7 @@ class Workspace:
             ).name
         pending = next(iter(state.approvals.values()), None)
         summary = {
-            "id": state.session.id,
+            "id": state.history.id,
             "title": self._title(state),
             "agent": active_name,
             "model": state.options["model"],
@@ -5904,6 +6175,10 @@ def _restore_meta(state: _State, meta: dict[str, Any]) -> None:
     ) in ("done", "error", "stopped"):
         state.status = meta["serviceStatus"]
         state.stop_reason = meta.get("serviceStop")
+    if meta.get("queueTimeout") is True:
+        state.status = "stopped"
+        state.stop_reason = "queue_timeout"
+        state.notice = "排隊逾時，尚未執行，請重新送出。"
     title = meta.get("title")
     if isinstance(title, str) and title.strip():
         state.custom_title = title
@@ -6089,7 +6364,7 @@ def _search_result(
     state: _State, title: str, snippet: str | None = None
 ) -> dict[str, Any]:
     result = {
-        "id": state.session.id,
+        "id": state.history.id,
         "title": title,
         "updatedAt": state.updated_at,
     }

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Agent Harness 應用 API
-  version: 1.0.0
+  version: 1.1.0
 security:
   - application: []
 paths:
@@ -28,7 +28,7 @@ paths:
                 text: { type: string, pattern: '\S' }
       responses:
         "202":
-          description: 已受理
+          description: 已受理，可能等待執行名額
           headers:
             Location: { schema: { type: string } }
           content:
@@ -37,6 +37,7 @@ paths:
         "200": { $ref: "#/components/responses/Result" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Overloaded" }
         "503": { $ref: "#/components/responses/Overloaded" }
@@ -50,8 +51,14 @@ paths:
     get:
       operationId: getRun
       summary: 查詢本應用建立的任務
+      parameters:
+        - name: waitSeconds
+          in: query
+          description: 最多等待幾秒。任務完成會提前回覆，等待到期仍回傳當下狀態。
+          schema: { type: integer, minimum: 0, maximum: 10, default: 0 }
       responses:
         "200": { $ref: "#/components/responses/Result" }
+        "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
     delete:
@@ -87,6 +94,12 @@ components:
               incomplete,
               error,
             ]
+        queued:
+          type: boolean
+          description: 仍在排隊時回傳 true，status 維持 running，可查詢或依權限取消
+        code:
+          enum: [queue_timeout]
+          description: 排隊逾時，status 為 stopped，未派送給模型
         output: { type: string }
       if: { properties: { status: { const: done } } }
       then: { required: [output] }
@@ -108,7 +121,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     Overloaded:
-      description: 目前沒有可用容量
+      description: 目前沒有可用容量，或維護期間暫停受理新回合
       headers:
         Retry-After: { schema: { type: integer, minimum: 1 } }
       content:

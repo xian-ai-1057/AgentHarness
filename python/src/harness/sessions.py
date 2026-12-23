@@ -40,6 +40,8 @@ class Session:
         self.id = session_id or new_id()
         self.path = path
         self.messages = messages if messages is not None else []
+        # 寫入中途失敗時，記憶體中的訊息數會比成功保存的多。
+        self.saved_count = len(self.messages) if path is not None else 0
         self._unterminated = unterminated
 
     def append(self, message: datatypes.Message) -> None:
@@ -55,6 +57,7 @@ class Session:
         prefix = "\n" if self._unterminated else ""
         with self.path.open("a", encoding="utf-8") as file:
             file.write(prefix + json.dumps(message, ensure_ascii=False) + "\n")
+        self.saved_count += 1
         self._unterminated = False
 
 
@@ -62,10 +65,10 @@ def new_id() -> str:
     """產生可依時間排序的 session 識別碼。
 
     Returns:
-        形如 20260101-120000-ab12cd 的字串。
+        本機日期與時間，後接完整 UUID 的 32 個十六進位字元。
     """
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    return f"{stamp}-{uuid.uuid4().hex[:6]}"
+    return f"{stamp}-{uuid.uuid4().hex}"
 
 
 def create(directory: pathlib.Path) -> Session:

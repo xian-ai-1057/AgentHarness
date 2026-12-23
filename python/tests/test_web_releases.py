@@ -192,8 +192,8 @@ def test_audit_failure_rolls_back(tmp_path, monkeypatch):
 
     monkeypatch.setattr(log, "record_in", failed)
     with pytest.raises(sqlite3.OperationalError):
-        store.submit(accounts.LOCAL_USER, item, "")
-    assert not store.history()
+        store.submit(accounts.LOCAL_USER, item, "", {})
+    assert not store.history({})
 
 
 @pytest.mark.parametrize("operation", ["retire", "remove"])
@@ -259,3 +259,136 @@ async def test_no_unreviewed_skills_or_hidden_shell(site):
     req = s.model.requests[0]
     assert NOTES["name"] not in str(req["messages"])
     assert "run_command" not in tool_names(req)
+
+
+async def test_changed_catalog_blocks_stale_approval_and_restore(site):
+    import dataclasses
+
+    from tests.test_web_mcp_admin import workspace_of
+
+    s = await site()
+    boss, alice, _ = await actors(s)
+    _, draft = await alice.api("POST", "/agents", LAWYER)
+    assert await submit(alice, draft) == 201
+    [v1] = await queue(boss)
+    sets = workspace_of(s).project.toolsets
+    first, *others = sets["files"]
+    sets["files"] = [*others, dataclasses.replace(first, name="extra")]
+    [changed] = await queue(boss)
+    [review] = changed["toolReview"]
+    assert review["source"] == "toolset:files"
+    assert first.name in review["submitted"]
+    assert review["added"] == ["extra"]
+    assert review["unavailable"] == [first.name]
+    assert await decide(boss, v1, "approve", "everyone") == 409
+    assert await decide(boss, v1, "reject") == 200
+    assert await submit(alice, draft) == 201
+    v2 = (await queue(boss))[0]
+    assert await decide(boss, v2, "approve", "everyone") == 200
+    [team] = await visible(alice)
+    assert "extra" in team["tools"]
+    assert await decide(boss, (await queue(boss))[0], "retire") == 200
+    sets["files"] = [first, *others]
+    assert await decide(boss, (await queue(boss))[0], "restore") == 409
+    assert not await visible(alice)
+
+
+async def test_tool_manifest_upgrade_does_not_grant_current_catalog(site):
+    from harness.web import releases
+
+    s = await site()
+    boss, alice, _ = await actors(s)
+    _, draft = await alice.api("POST", "/agents", LAWYER)
+    assert await submit(alice, draft) == 201
+    assert (
+        await decide(boss, (await queue(boss))[0], "approve", "everyone") == 200
+    )
+    log = audit.AuditLog.for_project(s.root)
+    with sqlite3.connect(log.path) as db:
+        db.execute("ALTER TABLE agent_releases DROP COLUMN tool_manifest")
+    db.close()
+    releases.ReleaseStore(log)
+    [team] = await visible(alice)
+    assert not team["tools"]
+    [v1] = await queue(boss)
+    assert v1["toolReview"] is None
+    assert await decide(boss, v1, "retire") == 200
+    assert await decide(boss, (await queue(boss))[0], "restore") == 409
+    assert await submit(alice, draft) == 201
+    assert (
+        await decide(boss, (await queue(boss))[0], "approve", "everyone") == 200
+    )
+    [team] = await visible(alice)
+    assert "read_file" in team["tools"]
+
+
+async def test_skill_only_exposes_approved_tools_after_load(site):
+    import dataclasses
+
+    from harness import skills
+    from tests.test_web_mcp_admin import workspace_of
+
+    s = await site(
+        [
+            conftest.tool_response(("load_skill", {"name": "helper"})),
+            conftest.text_response("ok"),
+        ]
+    )
+    boss, alice, bob = await actors(s)
+    project = workspace_of(s).project
+    base = project.toolsets["files"][0]
+    original = dataclasses.replace(base, name="original")
+    changed = dataclasses.replace(base, name="changed")
+    helper = skills.Skill(
+        "helper", "幫手", "使用說明", tools=[original, changed]
+    )
+    project.skills["helper"] = helper
+    _, draft = await alice.api(
+        "POST", "/agents", {"name": "測試技能", "skills": ["helper"]}
+    )
+    assert await submit(alice, draft) == 201
+    assert (
+        await decide(boss, (await queue(boss))[0], "approve", "everyone") == 200
+    )
+    helper.tools[:] = [
+        original,
+        dataclasses.replace(changed, parameters={}),
+        dataclasses.replace(base, name="new_tool"),
+    ]
+    [team] = await visible(bob)
+    _, chat = await bob.api(
+        "POST", "/sessions", {"agent": team["name"], "text": "問"}
+    )
+    await bob.wait_idle(chat["id"])
+    first, second = map(tool_names, s.model.requests)
+    assert "original" not in first and "original" in second
+    assert "changed" not in second and "new_tool" not in second
+
+
+def test_remote_contract_covers_destination_but_not_operating_limits():
+    from harness import tools
+    from harness.web import external_agents
+    from harness.web import releases
+
+    endpoint = external_agents.Endpoint(
+        url="https://example.org/mcp",
+        tool="ask",
+        description="遠端",
+        maxLevel="internal",
+        resultLevel="internal",
+    )
+    target = tools.Tool("ask", "遠端", {}, str)
+
+    def digest(**changes):
+        remote = external_agents.Remote(
+            "remote", endpoint.model_copy(update=changes), target
+        )
+        return releases.fingerprint(remote.tool())
+
+    assert digest() == digest(timeoutSeconds=5, maxConcurrent=1)
+    assert digest() != digest(url="https://example.org/other")
+    assert digest() != digest(tool="other")
+    assert digest() != digest(maxLevel="public")
+    assert releases.fingerprint(target, endpoint.url) != releases.fingerprint(
+        target, "https://example.org/other"
+    )

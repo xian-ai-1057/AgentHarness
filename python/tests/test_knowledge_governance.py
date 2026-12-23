@@ -572,3 +572,19 @@ async def test_personal_retrieval_policy_change_invalidates_cache(
     monkeypatch.setattr(llm, "rerank", remote)
     with pytest.raises(classification.ClassificationError, match="remote"):
         await second.knowledge.search("申請期間")
+
+
+def test_authorized_route_does_not_load_other_candidates():
+    def fallback():
+        raise AssertionError("不需讀取其他候選")
+        yield "other"
+
+    rules = policy()
+    assert (
+        rules.pick(
+            rules.rank("confidential"),
+            fallback(),
+            permitted=frozenset(["local-gemma"]),
+        )
+        == "local-gemma"
+    )

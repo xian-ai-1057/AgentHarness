@@ -291,6 +291,14 @@ dataClassification:
                         models=dict(models),
                         completed=len(finished),
                         admissionP95Ms=p95(latency),
+                        batchToFirstP95Ms=p95(
+                            [released - started + t for t in first.values()]
+                        )
+                        if first
+                        else None,
+                        batchToEndP95Ms=p95(
+                            [released - started + t for t in finished.values()]
+                        ),
                         afterReleaseFirstP95Ms=p95(first.values())
                         if first
                         else None,

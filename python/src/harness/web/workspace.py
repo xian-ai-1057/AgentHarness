@@ -1916,6 +1916,11 @@ class Workspace:
         with _eval_errors():
             return self.evals.store.run(base_id, run_id)
 
+    def _routing_candidates(self, user: accounts_lib.User) -> Iterator[str]:
+        """只有指定備援不適用時才讀取候選。權限不跨呼叫快取。"""
+        for item in self._model_options(self._access(user)):
+            yield item["name"]
+
     def _eval_model_fn(
         self, user: accounts_lib.User, base: knowledge_lib.KnowledgeBase
     ) -> llm.ModelFn:
@@ -1929,10 +1934,7 @@ class Workspace:
             model_fn = classification_lib.routed_model_fn(
                 model_fn,
                 tracker,
-                lambda: [
-                    item["name"]
-                    for item in self._model_options(self._access(user))
-                ],
+                lambda: self._routing_candidates(user),
                 subject="這次評測",
                 permitted=lambda: self._allowed_models(user),
             )
@@ -2013,9 +2015,6 @@ class Workspace:
         )
         state.tracker = tracker
         classification_lib.set_tracker(tracker)
-        allowed = [
-            item["name"] for item in self._model_options(self._access(user))
-        ]
 
         def on_route(_original: str, chosen: str) -> None:
             if state.routed_model == chosen and (
@@ -2028,7 +2027,7 @@ class Workspace:
         return classification_lib.routed_model_fn(
             self._model_fn,
             tracker,
-            lambda: allowed,
+            lambda: self._routing_candidates(user),
             on_route,
             permitted=lambda: self._allowed_models(user),
         )
@@ -2048,9 +2047,6 @@ class Workspace:
         tracker = state.tracker
         if settings is None or tracker is None:
             return settings
-        allowed = [
-            item["name"] for item in self._model_options(self._access(user))
-        ]
 
         def resolve(model: str) -> str:
             policy = tracker.policy
@@ -2058,7 +2054,9 @@ class Workspace:
                 return model
             return (
                 policy.pick(
-                    tracker.rank, allowed, permitted=self._allowed_models(user)
+                    tracker.rank,
+                    self._routing_candidates(user),
+                    permitted=self._allowed_models(user),
                 )
                 or model
             )

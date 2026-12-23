@@ -34,9 +34,10 @@ harness.yaml 範例：
 
 import contextvars
 import dataclasses
+import itertools
 from collections.abc import AsyncIterator
 from collections.abc import Callable
-from collections.abc import Sequence
+from collections.abc import Iterable
 from typing import Any
 
 from harness import datatypes
@@ -131,12 +132,12 @@ class Policy:
     def pick(
         self,
         rank: int,
-        candidates: Sequence[str] = (),
+        candidates: Iterable[str] = (),
         *,
         permitted: frozenset[str] | None = None,
     ) -> str | None:
         """可以處理這個等級的模型：先看 routeTo，再依序看 candidates。"""
-        for model in (self.route_to, *candidates):
+        for model in itertools.chain((self.route_to,), candidates):
             if (
                 model
                 and (permitted is None or model in permitted)
@@ -377,7 +378,7 @@ def check_retrieval(
 def routed_model_fn(
     model_fn: llm.ModelFn,
     tracker: Tracker,
-    candidates: Callable[[], Sequence[str]] = tuple,
+    candidates: Callable[[], Iterable[str]] = tuple,
     on_route: Callable[[str, str], None] | None = None,
     subject: str = "這段對話",
     permitted: Callable[[], frozenset[str] | None] | None = None,

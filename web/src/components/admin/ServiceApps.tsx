@@ -5,8 +5,8 @@ import { api } from "../../api.ts";
 import { ConfirmDialog, Modal } from "../shell/Dialog.tsx";
 import { Field } from "../shell/Field.tsx";
 import { IssuedSecret } from "../shell/IssuedSecret.tsx";
+import { PageControls, usePage } from "../shell/PagedList.tsx";
 import { showToast } from "../shell/toast.tsx";
-import { PageControls, useAdminPage } from "./AdminPage.tsx";
 import { formatTime } from "./auditFormat.ts";
 
 const statuses = {
@@ -24,7 +24,7 @@ function releaseLabel(app: ServiceApp) {
 }
 
 export function ServiceApps() {
-  const page = useAdminPage(api.serviceApps);
+  const page = usePage(api.serviceApps);
   const apps = page.data?.apps;
   const [creating, setCreating] = useState(false);
   const [rotating, setRotating] = useState<ServiceApp>();
@@ -181,7 +181,7 @@ function IssueForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [selected, setSelected] = useState("");
-  const page = useAdminPage(api.releaseCatalog);
+  const page = usePage(api.releaseCatalog);
   const queue = page.data;
   const release = queue?.releases.find((r) => r.id === selected);
   return (

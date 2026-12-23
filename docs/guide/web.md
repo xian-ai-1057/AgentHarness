@@ -272,6 +272,17 @@ Python Web 在帳號模式開放團隊版本。可先用獨立測試專案建立
 
 草稿或版本狀態已變更時會回 409，請重新整理後再審核。聊天仍使用 `POST /api/sessions`，從 `GET /api/project` 的 `agents` 選取有 `team` 的項目，傳入其 `name` 作為 `agent`。
 
+### 查找團隊 Agent
+
+聊天頁先載入最新送審且仍有權使用的 25 個團隊版本。超過 25 個時，可從新對話的 Agent 選單按「搜尋所有團隊 Agent…」，或到「Agent」頁按名稱搜尋、翻頁。切換 Agent 會保留尚未送出的文字。開啟舊對話時，若原版本已下架或失去群組授權，仍可查閱訊息。
+
+Python Web 的帳號模式支援以下查詢。
+
+- `GET /api/project?teamLimit=25` 只限制團隊版本的筆數，保留全部可見的內建 Agent 和個人草稿。不傳 `teamLimit` 時仍回傳完整清單。
+- 將回應中的 `teamNextBefore` 帶入 `GET /api/team-agents?before=…&limit=25`。後續沿用相同條件，將每頁的 `nextBefore` 填入 `before`，直到回傳 null。每頁預設 25 筆，兩個端點都可指定 1 到 50 筆。
+- 搜尋從 `GET /api/team-agents?q=…` 的第一頁開始，最多 80 字，按 Agent 名稱片段比對，英文字母不分大小寫。每次查詢都會重新檢查發布狀態與群組。
+- 舊對話或直接連結可單獨傳入 `GET /api/team-agents?name=…`，使用完整的 `user:team-…` 版本識別碼。找不到或無權使用時，`agents` 都是空陣列。連線失敗可重試，介面不會自動改用其他 Agent 送出訊息。
+
 ### 排隊與取消 {#排隊}
 
 Python Web 預設同時執行 100 個回合，帳號模式每人 5 個，應用上限跟隨每人上限。透過 `HARNESS_MAX_RUNS`、`HARNESS_MAX_RUNS_PER_USER`、`HARNESS_MAX_RUNS_PER_APP` 調整。等候工具核准仍會占用執行名額。

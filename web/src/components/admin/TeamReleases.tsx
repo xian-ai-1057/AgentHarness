@@ -8,8 +8,8 @@ import type {
 import { api } from "../../api.ts";
 import { refreshProject } from "../../store.ts";
 import { ConfirmDialog } from "../shell/Dialog.tsx";
+import { PageControls, usePage } from "../shell/PagedList.tsx";
 import { showToast } from "../shell/toast.tsx";
-import { PageControls, useAdminPage } from "./AdminPage.tsx";
 import { formatTime } from "./auditFormat.ts";
 import { ServiceApps } from "./ServiceApps.tsx";
 
@@ -77,7 +77,7 @@ function ReviewList({ tab, userId }: { tab: ReviewView; userId?: string }) {
     (before?: string) => api.reviewQueue(tab, before),
     [tab],
   );
-  const page = useAdminPage(query);
+  const page = usePage(query);
   const data = page.data;
   return (
     <>

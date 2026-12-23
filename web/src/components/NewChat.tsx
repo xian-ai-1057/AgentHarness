@@ -12,14 +12,15 @@
  * agent 時，上方顯示它的名稱與說明，建議換成它的開場建議。
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { SessionOptions } from "../../../src/web/protocol.ts";
+import { useEffect, useRef, useState } from "react";
+import type { AgentInfo, SessionOptions } from "../../../src/web/protocol.ts";
 import { agentInitial, agentLabel } from "../agents.ts";
 import { api } from "../api.ts";
 import { isAdmin } from "../auth.ts";
 import { activeFolder, foldersEnabled } from "../folders.ts";
 import { navigate, useSearchParam } from "../router.ts";
 import { upsertSummary, useStore } from "../store.ts";
+import { TeamPicker, useSelectedAgent } from "./TeamDirectory.tsx";
 import "./chat/chat.css";
 import { Composer } from "./Composer.tsx";
 import { PendingView } from "./Conversation.tsx";
@@ -104,15 +105,35 @@ export function NewChat() {
     }));
   }, [project, knowledgeId]);
 
-  const agent = useMemo(
-    () =>
-      project?.agents.find((item) => item.name === agentName) ??
-      project?.agents.find((item) => item.name === project.defaultAgent) ??
-      project?.agents[0],
-    [project, agentName],
-  );
-
+  const [searching, setSearching] = useState(false);
+  const selection = useSelectedAgent(project, agentName);
+  const agent =
+    selection.agent ??
+    project?.agents.find((item) => item.name === project.defaultAgent) ??
+    project?.agents[0];
   if (!project) return <main className="main" aria-busy="true" />;
+  if (selection.unavailable || selection.error)
+    return (
+      <main className="main">
+        <div className="empty-thread" role="status">
+          {selection.unavailable
+            ? "此團隊版本已下架或你已無權使用。"
+            : "暫時無法確認團隊 Agent。"}
+          {selection.error && (
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={selection.retry}
+            >
+              重試
+            </button>
+          )}
+          <Link to="/agents" className="btn btn-outline">
+            選擇其他 Agent
+          </Link>
+        </div>
+      </main>
+    );
   // 存取群組沒有開放任何 agent 或模型給這個人：說明原因，不顯示輸入框。
   const nothingOpen =
     !agent ||
@@ -203,6 +224,7 @@ export function NewChat() {
     : undefined;
 
   const start = async (text: string, attachments: string[]) => {
+    if (selection.loading) return false;
     setError(undefined);
     setSending({ text, attachments });
     try {
@@ -224,7 +246,21 @@ export function NewChat() {
     }
   };
 
-  const provided = project.agents.filter((item) => !item.custom);
+  function choose(item: AgentInfo) {
+    selection.choose(item);
+    setAgentName(item.name);
+    setSearching(false);
+    setOptions((current) => ({
+      ...current,
+      tools: null,
+      ...(item.team ? { skills: [], knowledge: null, disabledSkills: [] } : {}),
+    }));
+  }
+  const menu =
+    agent.team && !project.agents.some((item) => item.name === agent.name)
+      ? [...project.agents, agent]
+      : project.agents;
+  const provided = menu.filter((item) => !item.custom);
   const mine = project.agents.filter((item) => item.custom);
   const agentOption = (item: (typeof project.agents)[number]) => (
     <option key={item.name} value={item.name}>
@@ -233,7 +269,7 @@ export function NewChat() {
     </option>
   );
   const agentPicker =
-    project.agents.length > 1 ? (
+    menu.length > 1 ? (
       <label className="select-chip">
         <span className="ch-hide-narrow">agent：</span>
         {agentLabel(agent)}
@@ -242,20 +278,17 @@ export function NewChat() {
           aria-label="選擇 agent"
           value={agent.name}
           onChange={(event) => {
-            setAgentName(event.target.value);
-            // 換 agent 後工具清單不同，工具選擇重新來過。
-            const next = project.agents.find(
-              (item) => item.name === event.target.value,
-            );
-            setOptions((current) => ({
-              ...current,
-              tools: null,
-              ...(next?.team
-                ? { skills: [], knowledge: null, disabledSkills: [] }
-                : {}),
-            }));
+            if (!event.target.value) {
+              setSearching(true);
+              return;
+            }
+            const next = menu.find((item) => item.name === event.target.value);
+            if (next) choose(next);
           }}
         >
+          {project.teamNextBefore && (
+            <option value="">搜尋所有團隊 Agent…</option>
+          )}
           {mine.length > 0 ? (
             <>
               <optgroup label="我的 Agent">{mine.map(agentOption)}</optgroup>
@@ -264,7 +297,7 @@ export function NewChat() {
               </optgroup>
             </>
           ) : (
-            project.agents.map(agentOption)
+            menu.map(agentOption)
           )}
         </select>
       </label>
@@ -280,7 +313,22 @@ export function NewChat() {
   return (
     <FolderContext.Provider value={folder}>
       <main className="main">
-        <div className={`new-chat ch-new${sending ? " sending" : ""}`}>
+        {searching && (
+          <TeamPicker
+            project={project}
+            onClose={() => setSearching(false)}
+            onChoose={choose}
+          />
+        )}
+        {selection.loading && (
+          <div className="empty-thread" role="status">
+            正在確認團隊 Agent…
+          </div>
+        )}
+        <div
+          style={selection.loading ? { display: "none" } : undefined}
+          className={`new-chat ch-new${sending ? " sending" : ""}`}
+        >
           <div className="new-chat-inner ch-new-inner">
             {sending ? (
               <div className="thread ch-thread ch-new-thread">
@@ -334,7 +382,7 @@ export function NewChat() {
             <div className="anim-in" style={{ animationDelay: "0.06s" }}>
               <Composer
                 placeholder="問點什麼，或交代一件工作"
-                busy={Boolean(sending)}
+                busy={Boolean(sending) || selection.loading}
                 rows={3}
                 autoFocus
                 draft={draft}

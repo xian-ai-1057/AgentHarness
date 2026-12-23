@@ -71,6 +71,7 @@ import {
 } from "./Icons.tsx";
 import { Link } from "./Sidebar.tsx";
 import { SourcePanel } from "./SourcePanel.tsx";
+import { useSelectedAgent } from "./TeamDirectory.tsx";
 import { AttachmentChip, TurnView } from "./Transcript.tsx";
 
 type Pending = PendingMessage & { sent: boolean };
@@ -202,7 +203,9 @@ export function Conversation({ id }: { id: string }) {
       element.scrollTop = element.scrollHeight;
   }, [detail, pendingShown]);
 
-  const agentInfo = project?.agents.find((a) => a.name === summary?.agent);
+  const selection = useSelectedAgent(project, summary?.agent);
+  const agentInfo = selection.agent;
+  const checking = selection.loading || !!selection.error;
   const models = project?.models ?? [];
   const optionsValue: SessionOptions = optionsOverride ??
     detail?.options ?? {
@@ -305,7 +308,7 @@ export function Conversation({ id }: { id: string }) {
   };
 
   const composerOptions: ComposerOptions | undefined =
-    project && optionsEnabled(project)
+    project && !checking && optionsEnabled(project)
       ? {
           models,
           skills: agentInfo?.team ? [] : choosableSkills(project, agentInfo),
@@ -367,7 +370,7 @@ export function Conversation({ id }: { id: string }) {
   const editAgent = agentEditPath(project, summary.agent);
   const agentName = agentDeleted
     ? `${sessionAgentLabel(project, summary)}（已刪除）`
-    : sessionAgentLabel(project, summary);
+    : (agentInfo?.label ?? sessionAgentLabel(project, summary));
   const interrupted =
     summary.status === "stopped" &&
     summary.stopReason === INTERRUPTED_STOP_REASON;
@@ -526,10 +529,30 @@ export function Conversation({ id }: { id: string }) {
                 }}
               />
             )}
-            {agentDeleted ? (
+            {checking && (
+              <div className="notice" role="status">
+                {selection.loading ? (
+                  "正在確認團隊 Agent…"
+                ) : (
+                  <>
+                    無法確認團隊 Agent。
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      onClick={selection.retry}
+                    >
+                      重試
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+            {agentDeleted || selection.unavailable ? (
               <div className="notice ch-agent-deleted" role="status">
                 <span>
-                  這個 Agent 已經刪除了，這段對話只能看，不能再接著聊。
+                  {selection.unavailable
+                    ? "此團隊版本已下架或你已無權使用，這段對話只能查閱。"
+                    : "這個 Agent 已經刪除了，這段對話只能看，不能再接著聊。"}
                 </span>
                 <Link to="/" className="btn btn-outline btn-sm">
                   開新對話
@@ -542,11 +565,11 @@ export function Conversation({ id }: { id: string }) {
                     ? "接著問，或請它修改（輸入 /compact 壓縮對話）"
                     : "接著問，或請它修改"
                 }
-                busy={busy}
+                busy={busy || checking}
                 draft={composerDraft}
                 commands={canCompact ? CHAT_COMMANDS : undefined}
                 onSubmit={send}
-                onStop={() => void api.stop(id)}
+                onStop={busy ? () => void api.stop(id) : undefined}
                 onUpload={
                   project?.uploads
                     ? (file) => api.upload(file, folder)

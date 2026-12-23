@@ -7,6 +7,7 @@ import pytest
 
 from harness.web import accounts
 from harness.web import audit
+from harness.web import releases
 from tests import conftest
 from tests import test_web_accounts
 from tests.test_web_accounts import password_of
@@ -439,3 +440,183 @@ async def test_review_pages_keep_current_revision_and_publication(site):
     ):
         assert (await boss.api("GET", path + "?" + invalid))[0] == 400
     assert (await alice.api("GET", path + "?view=apps"))[0] == 403
+
+
+async def test_agent_menu_config_reads_do_not_grow_per_agent(site, monkeypatch):
+    from harness.web import workspace
+
+    s = await site()
+    boss, alice, bob = await actors(s)
+    original = workspace.config_lib.read_config
+    reads = 0
+
+    def count(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(workspace.config_lib, "read_config", count)
+
+    async def menu(person):
+        nonlocal reads
+        reads = 0
+        status, project = await person.api("GET", "/project")
+        assert status == 200
+        return reads, project["agents"]
+
+    base, _ = await menu(bob)
+    for i in range(5):
+        _, draft = await alice.api(
+            "POST", "/agents", {**LAWYER, "name": f"測試助理{i}"}
+        )
+        assert await submit(alice, draft) == 201
+        assert (
+            await decide(boss, (await queue(boss))[0], "approve", "everyone")
+            == 200
+        )
+    for person, expected in [(bob, 5), (alice, 10)]:
+        count_after, agents = await menu(person)
+        entries = [a for a in agents if a.get("team") or a.get("custom")]
+        assert len(entries) == expected
+        assert all(
+            a["description"] == LAWYER["description"]
+            and "read_file" in a["tools"]
+            for a in entries
+        )
+        assert all("instructions" not in a for a in entries)
+        assert count_after == base
+    await boss.api("PATCH", "/admin/groups/everyone", {"toolsets": []})
+    assert all(not a["tools"] for a in await visible(bob))
+
+
+async def test_team_directory_project_pages_search_and_revocation(site):
+    s = await site(script=[conftest.text_response("ok")])
+    boss, alice, bob = await actors(s)
+    _, group = await boss.api(
+        "POST",
+        "/admin/groups",
+        {"name": "內部", "members": [user_id(s.root, "bob")]},
+    )
+    for i in range(5):
+        _, draft = await alice.api(
+            "POST", "/agents", {**LAWYER, "name": f"貸款_{i}"}
+        )
+        assert await submit(alice, draft) == 201
+        assert (
+            await decide(
+                boss,
+                (await queue(boss))[0],
+                "approve",
+                group["id"] if i in (0, 3) else "everyone",
+            )
+            == 200
+        )
+    # 即使送審時間相同，也要穩定翻頁。
+    with sqlite3.connect(s.root / accounts.DB_FILE) as db:
+        db.execute("UPDATE agent_releases SET submitted=100")
+    db.close()
+    whole = await visible(bob)
+    assert len(whole) == 5 and whole[-1]["label"] == "貸款_0 · v1"
+    _, project = await bob.api("GET", "/project?teamLimit=2")
+    assert [a for a in project["agents"] if a.get("team")] == whole[:2]
+    assert any(not a.get("team") for a in project["agents"])
+    _, author = await alice.api("GET", "/project?teamLimit=1")
+    assert len([a for a in author["agents"] if a.get("custom")]) == 5
+    cursor = project["teamNextBefore"]
+    path = "/team-agents?"
+    items = whole[:2]
+    while cursor:
+        status, page = await bob.api("GET", path + "limit=2&before=" + cursor)
+        assert status == 200 and len(items) < 5
+        items += page["agents"]
+        cursor = page["nextBefore"]
+    assert items == whole
+    target = whole[-1]["name"]
+    for query in ("q=貸款_0", "name=" + target):
+        _, found = await bob.api("GET", path + query)
+        assert found == {"agents": [whole[-1]], "nextBefore": None}
+        for other in (alice, boss):
+            _, hidden = await other.api("GET", path + query)
+            assert hidden == {"agents": [], "nextBefore": None}
+    _, hidden = await bob.api("GET", path + "q=合約條款")
+    assert hidden["agents"] == []
+    status, chat = await bob.api(
+        "POST", "/sessions", {"agent": target, "text": "問"}
+    )
+    assert status == 201
+    await bob.wait_idle(chat["id"])
+    assert (
+        LAWYER["instructions"] in s.model.requests[0]["messages"][0]["content"]
+    )
+    # 查詢游標指向的發布已下架，後一頁仍可讀。
+    assert await decide(boss, (await queue(boss))[1], "retire") == 200
+    _, older = await bob.api(
+        "GET", path + "limit=2&before=" + project["teamNextBefore"]
+    )
+    assert older["agents"] == whole[2:4]
+    assert (
+        await boss.api("PATCH", "/admin/groups/" + group["id"], {"members": []})
+    )[0] == 200
+    session = "/sessions/" + chat["id"]
+    assert (await bob.api("GET", session))[0] == 200
+    assert (await bob.api("POST", session + "/messages", {"text": "問"}))[
+        0
+    ] == 403
+    assert len(s.model.requests) == 1
+    _, missing = await bob.api("GET", path + "name=" + target)
+    assert missing["agents"] == []
+    assert (
+        await bob.api("POST", "/sessions", {"agent": target, "text": "問"})
+    )[0] == 404
+    for bad in (
+        "limit=0",
+        "limit=51",
+        "before=abc",
+        "name=main",
+        "q=a&q=b",
+        "name=" + target + "&q=貸款",
+        "name=" + target + "&name=" + target,
+        "q=" + "x" * 81,
+    ):
+        assert (await bob.api("GET", path + bad))[0] == 400
+    for bad in (
+        "teamLimit=51",
+        "teamLimit=-1",
+        "teamLimit=bad",
+        "teamLimit=1&teamLimit=2",
+        "teamLimit=",
+    ):
+        assert (await bob.api("GET", "/project?" + bad))[0] == 400
+
+
+async def test_team_directory_replaces_old_menu_index(site):
+    s = await site()
+    boss, alice, bob = await actors(s)
+    _, draft = await alice.api("POST", "/agents", LAWYER)
+    assert await submit(alice, draft) == 201
+    assert (
+        await decide(boss, (await queue(boss))[0], "approve", "everyone") == 200
+    )
+    before = await visible(bob)
+    # 已補齊 agent_name 但仍使用舊選單索引的資料庫。
+    with sqlite3.connect(s.root / accounts.DB_FILE) as db:
+        db.execute("DROP INDEX IF EXISTS releases_directory")
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS releases_menu "
+            "ON agent_releases(status, submitted DESC)"
+        )
+    db.close()
+    for _ in range(2):
+        releases.ReleaseStore(audit.AuditLog.for_project(s.root))
+        with sqlite3.connect(s.root / accounts.DB_FILE) as db:
+            names = {
+                r[1] for r in db.execute("PRAGMA index_list(agent_releases)")
+            }
+            assert "releases_menu" not in names
+            assert [
+                r[2]
+                for r in db.execute("PRAGMA index_info(releases_directory)")
+            ] == ["status", "submitted", "group_id", "agent_name"]
+        db.close()
+        status, page = await bob.api("GET", "/team-agents?q=" + LAWYER["name"])
+        assert status == 200 and page["agents"] == before and len(before) == 1

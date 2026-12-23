@@ -171,6 +171,12 @@ class ReleaseStore:
                 SET agent_name=snapshot_name(snapshot)
                 WHERE status IN ('published','retired')
                 AND agent_name IS NULL""")
+            # 先補齊舊庫的 agent_name，讓成員翻頁時可從索引篩選群組與名稱。
+            # 舊索引有相同前綴，若保留，SQLite 可能仍回表讀取大量快照。
+            db.execute("""CREATE INDEX IF NOT EXISTS releases_directory
+                ON agent_releases(status, submitted DESC, group_id, agent_name)
+                """)
+            db.execute("DROP INDEX IF EXISTS releases_menu")
             if "tool_manifest" not in columns:
                 db.execute(
                     "ALTER TABLE agent_releases ADD COLUMN tool_manifest TEXT"
@@ -181,13 +187,36 @@ class ReleaseStore:
         db.row_factory = sqlite3.Row
         return db
 
-    def visible(self, user_id: str) -> list[UserAgent]:
+    def visible(
+        self,
+        user_id: str,
+        *,
+        limit: int | None = None,
+        before: str | None = None,
+        q: str = "",
+        name: str | None = None,
+    ) -> list[UserAgent]:
+        """先依發布狀態與成員資格篩選，再取頁面或指定版本。"""
+        query = _LIVE + _MEMBER
+        args = [groups.EVERYONE_ID, user_id]
+        if name is not None:
+            query += " AND r.id=?"
+            args.append(name[len(PREFIX) :])
+        if q:
+            query += " AND instr(lower(r.agent_name),lower(?))"
+            args.append(q)
+        if before is not None:
+            # 游標只用來定位。已下架仍可續查，不可用來取得該版內容。
+            query += """ AND (r.submitted,r.rowid) < (
+                SELECT submitted,rowid FROM agent_releases WHERE id=?
+            )"""
+            args.append(before)
+        query += " ORDER BY r.submitted DESC,r.rowid DESC LIMIT ?"
         with closing(self._connect()) as db:
             return [
                 _published(row)
                 for row in db.execute(
-                    _LIVE + _MEMBER + " ORDER BY r.submitted DESC",
-                    (groups.EVERYONE_ID, user_id),
+                    query, (*args, limit if limit is not None else -1)
                 )
             ]
 

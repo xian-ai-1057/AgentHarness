@@ -55,6 +55,16 @@ describe("auditQuery", () => {
 });
 
 describe("describeDetail", () => {
+  it("區分共用與隔離金鑰，僅顯示使用者摘要尾碼", () => {
+    expect(
+      describeDetail(entry("service.issue", { requireSubject: true })),
+    ).toContain("依使用者隔離");
+    expect(describeDetail(entry("service.issue", {}))).toContain("應用共用");
+    const run = entry("service.run", {});
+    run.actor.id = `svc_${"a".repeat(32)}.${"b".repeat(64)}`;
+    expect(describeDetail(run)).toBe("使用者摘要尾碼 bbbbbbbbbb");
+  });
+
   it("應用換發顯示版本和有效期，舊任務仍能顯示", () => {
     expect(
       describeDetail(

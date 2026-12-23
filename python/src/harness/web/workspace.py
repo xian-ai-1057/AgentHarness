@@ -503,7 +503,10 @@ class Workspace:
     def reschedule_service_expiry(self, app_id: str, expires: float) -> None:
         """管理者指定新期限後，已受理與排隊中的任務一起更新。"""
         for state in self._states.values():
-            if state.owner == app_id and state.task is not None:
+            if (
+                state.task is not None
+                and services.principal_id(state.owner) == app_id
+            ):
                 state.set_service_expiry(expires)
 
     def stop_runs_of(self, user_id: str, notice: str) -> None:
@@ -514,7 +517,10 @@ class Workspace:
             notice: 顯示在對話裡的說明。
         """
         for state in self._states.values():
-            if state.owner == user_id and state.task is not None:
+            if (
+                state.task is not None
+                and services.principal_id(state.owner) == user_id
+            ):
                 state.stop_notice = notice
                 state.task.cancel()
 
@@ -611,6 +617,7 @@ class Workspace:
                 "audit": True,
                 "userAgents": self._user_agents is not None,
                 "teamAgents": self._releases is not None,
+                "serviceSubjects": self.services is not None,
                 "mcpServers": True,
                 "skillAdmin": True,
                 "agentAdmin": True,
@@ -2473,7 +2480,7 @@ class Workspace:
         ):
             await asyncio.wait([state.task], timeout=seconds)
             if self.services is None or not self.services.active(
-                user.id, user.key_version
+                services.principal_id(user.id), user.key_version
             ):
                 raise WebError(401, "應用授權已失效。")
         return self.service_result(user, sid)
@@ -3353,7 +3360,8 @@ class Workspace:
         # 等待模型清單時管理者可能開始維護。從這裡到登記名額不可 await。
         self.check_admission()
         status = self.capacity.rejection(
-            user.id, app=isinstance(user, services.ServiceUser)
+            services.principal_id(user.id),
+            app=isinstance(user, services.ServiceUser),
         )
         if status == 429:
             if self.capacity.max_queued:
@@ -3384,7 +3392,8 @@ class Workspace:
         state.stop_reason = None
         state.partial = ""
         slot = self.capacity.start(
-            user.id, app=isinstance(user, services.ServiceUser)
+            services.principal_id(user.id),
+            app=isinstance(user, services.ServiceUser),
         )
         try:
             if slot.ready is not None:
@@ -3744,7 +3753,9 @@ class Workspace:
     ) -> bool:
         """這個帳號現在還能用嗎（沒有被停用或刪除，包括從指令列改的）。"""
         if isinstance(user, services.ServiceUser):
-            return self.services is not None and self.services.active(user.id)
+            return self.services is not None and self.services.active(
+                services.principal_id(user.id)
+            )
         if self._users is None:
             return True
         current = self._users(user.id)
@@ -4308,13 +4319,13 @@ class Workspace:
         if not providers.uses_endpoint():
             return
         waited = await self._model_access.refresh(
-            user.id, self._caller(user, "", "")
+            services.principal_id(user.id), self._caller(user, "", "")
         )
         if waited and not self._live_active(user, same_role=True):
             raise WebError(401, "身分或權限已變更，請重新登入。")
 
     def _allowed_models(self, user: accounts_lib.User) -> frozenset[str] | None:
-        return self._model_access.allowed(user.id)
+        return self._model_access.allowed(services.principal_id(user.id))
 
     def _guard_model(
         self, user: accounts_lib.User, call: llm.ModelFn, *, routed: bool

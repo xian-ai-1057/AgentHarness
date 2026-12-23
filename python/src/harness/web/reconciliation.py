@@ -84,7 +84,11 @@ def findings(root: pathlib.Path) -> Iterator[dict]:
                 _validate_ids(app, sid)
                 log = users / app / "sessions" / f"{sid}.jsonl"
                 if reasons := _review(log):
-                    yield {"appId": app, "runId": sid, "reasons": reasons}
+                    yield {
+                        "appId": services.principal_id(app),
+                        "runId": sid,
+                        "reasons": reasons,
+                    }
         # 資料庫快照不包含 JSONL。回到舊快照後仍可能留有較新的對話。
         if not users.exists():
             return
@@ -115,7 +119,7 @@ def findings(root: pathlib.Path) -> Iterator[dict]:
                     ).fetchone()
                 ):
                     yield {
-                        "appId": app,
+                        "appId": services.principal_id(app),
                         "runId": sid,
                         "reasons": ["missingLedger"],
                     }
@@ -124,7 +128,9 @@ def findings(root: pathlib.Path) -> Iterator[dict]:
 def _validate_ids(app: str, sid: str) -> None:
     if not (
         isinstance(app, str)
-        and re.fullmatch(services.PREFIX + "[a-f0-9]{32}", app)
+        and re.fullmatch(
+            services.PREFIX + r"[a-f0-9]{32}(?:[.][a-f0-9]{64})?", app
+        )
         and isinstance(sid, str)
         and re.fullmatch("[a-f0-9]{32}", sid)
     ):

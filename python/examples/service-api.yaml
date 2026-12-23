@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Agent Harness 應用 API
-  version: 1.1.0
+  version: 1.2.0
 security:
   - application: []
 paths:
@@ -16,6 +16,7 @@ paths:
           schema:
             type: string
             pattern: "^[A-Za-z0-9_.:-]{1,128}$"
+        - $ref: "#/components/parameters/Subject"
       requestBody:
         required: true
         content:
@@ -48,6 +49,7 @@ paths:
         in: path
         required: true
         schema: { type: string, pattern: "^[0-9a-f]{32}$" }
+      - $ref: "#/components/parameters/Subject"
     get:
       operationId: getRun
       summary: 查詢本應用建立的任務
@@ -67,10 +69,17 @@ paths:
       responses:
         "202": { $ref: "#/components/responses/Result" }
         "200": { $ref: "#/components/responses/Result" }
+        "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
 components:
+  parameters:
+    Subject:
+      name: X-Harness-Subject
+      in: header
+      description: 隔離金鑰必填，應用共用金鑰禁用。由可信後端依登入身分指定固定隨機代號，每次請求沿用。
+      schema: { type: string, pattern: "^[a-f0-9]{32}$" }
   securitySchemes:
     application:
       type: http

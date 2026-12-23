@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ServiceApp } from "../../../../src/web/protocol.ts";
 import { api } from "../../api.ts";
+import { useStore } from "../../store.ts";
 import { ConfirmDialog, Modal } from "../shell/Dialog.tsx";
 import { Field } from "../shell/Field.tsx";
 import { IssuedSecret } from "../shell/IssuedSecret.tsx";
@@ -30,7 +31,10 @@ export function ServiceApps() {
   const [rotating, setRotating] = useState<ServiceApp>();
   const [days, setDays] = useState("");
   const [revoking, setRevoking] = useState<ServiceApp>();
-  const [secret, setSecret] = useState("");
+  const [secret, setSecret] = useState<{
+    token: string;
+    requireSubject?: boolean;
+  }>();
   return (
     <section aria-label="應用金鑰">
       <p className="help">
@@ -64,7 +68,8 @@ export function ServiceApps() {
                 <span className="badge badge-muted">{statuses[a.status]}</span>
               </div>
               <div className="member-meta">
-                {releaseLabel(a)} · 執行與查詢{a.canCancel && "、取消"}
+                {releaseLabel(a)} · 執行與查詢{a.canCancel && "、取消"} ·{" "}
+                {a.requireSubject ? "依使用者隔離" : "應用共用"}
               </div>
               <div className="member-meta">
                 {formatTime(a.expiresAt)} 到期 · {a.id.slice(-8)} · 金鑰版本{" "}
@@ -112,9 +117,9 @@ export function ServiceApps() {
           <IssuedSecret
             title="保存應用金鑰"
             label="應用金鑰"
-            secret={secret}
-            note="只顯示這一次。請存入應用後端的秘密管理服務，勿放入前端程式或訊息。使用 Authorization 標頭呼叫 POST /api/v1/runs。"
-            onClose={() => setSecret("")}
+            secret={secret.token}
+            note={`只顯示這一次。請存入應用後端的秘密管理服務，勿放入前端程式或訊息。使用 Authorization 標頭呼叫 POST /api/v1/runs。${secret.requireSubject ? "每次請求都須提供 X-Harness-Subject。" : ""}`}
+            onClose={() => setSecret(undefined)}
           />,
           document.body,
         )}
@@ -130,7 +135,7 @@ export function ServiceApps() {
                 rotating,
                 days ? Number(days) : undefined,
               );
-              setSecret(result.token);
+              setSecret(result);
               page.reload();
             }}
           >
@@ -138,7 +143,10 @@ export function ServiceApps() {
               {releaseLabel(rotating)} · 應用 {rotating.id.slice(-8)}
             </p>
             <p>
-              舊金鑰立即失效。新金鑰可查詢原有結果，沿用原權限和請求識別碼。已受理與排隊中的任務會繼續執行。
+              舊金鑰立即失效。
+              {rotating.requireSubject &&
+                "仍須提供原使用者的 X-Harness-Subject。"}
+              新金鑰可查詢原有結果，沿用原權限和請求識別碼。已受理與排隊中的任務會繼續執行。
             </p>
             <Field
               label="新有效天數（選填）"
@@ -175,9 +183,10 @@ function IssueForm({
   issued,
 }: {
   close: () => void;
-  issued: (token: string) => void;
+  issued: (token: { token: string; requireSubject?: boolean }) => void;
 }) {
   const id = useId();
+  const supported = useStore((s) => s.project?.features?.serviceSubjects);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [selected, setSelected] = useState("");
@@ -208,8 +217,14 @@ function IssueForm({
               releaseId: release.id,
               revision: release.publication,
               canCancel: data.has("cancel"),
+              requireSubject: data.has("subject"),
             });
-            issued(response.token);
+            if (data.has("subject") && !response.requireSubject) {
+              throw new Error(
+                "伺服器未確認隔離設定。請關閉視窗，重新整理並撤銷剛簽發的金鑰。",
+              );
+            }
+            issued(response);
           } catch (e) {
             setError((e as Error).message);
             setBusy(false);
@@ -273,6 +288,17 @@ function IssueForm({
             max={90}
             defaultValue={30}
           />
+          {supported && (
+            <>
+              <label>
+                <input type="checkbox" name="subject" /> 依使用者隔離任務與檔案
+              </label>
+              <p className="help">
+                多人使用時建議勾選。應用後端須在每次請求帶入
+                X-Harness-Subject。簽發後無法切換。
+              </p>
+            </>
+          )}
           <label>
             <input type="checkbox" name="cancel" /> 允許取消自己的任務
           </label>

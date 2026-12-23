@@ -23,9 +23,11 @@ CREATE TABLE IF NOT EXISTS service_apps (
     release_id TEXT NOT NULL,
     revision INTEGER NOT NULL,
     can_cancel INTEGER NOT NULL,
+    require_subject INTEGER NOT NULL DEFAULT 0,
     expires REAL NOT NULL,
     revoked REAL
 );
+-- 此表 app_id 是任務擁有者，隔離模式下含應用與使用者摘要。
 CREATE TABLE IF NOT EXISTS service_runs (
     app_id TEXT NOT NULL,
     request_hash TEXT NOT NULL,
@@ -63,9 +65,30 @@ def _days(value: Any) -> int:
     return value
 
 
-def _identity(row: sqlite3.Row) -> ServiceUser:
+def principal_id(owner: str) -> str:
+    """授權、容量及模型清單以整個應用為單位，檔案與任務則使用完整 owner。"""
+    return owner.partition(".")[0] if owner.startswith(PREFIX) else owner
+
+
+def _token(require_subject: bool) -> str:
+    # 舊版只接受 ah_ 後 43 字，不能把新模式的金鑰當成共用金鑰。
+    return ("ah_user_" if require_subject else "ah_") + secrets.token_urlsafe(
+        32
+    )
+
+
+def _identity(row: sqlite3.Row, subjects: tuple[str, ...]) -> ServiceUser:
+    owner = row["id"]
+    if row["require_subject"]:
+        if len(subjects) != 1 or not re.fullmatch("[a-f0-9]{32}", subjects[0]):
+            raise accounts.AccountError(
+                "X-Harness-Subject 限一個 32 位小寫十六進位代號。"
+            )
+        owner += "." + _digest(owner + ":" + subjects[0])
+    elif subjects:
+        raise accounts.AccountError("這把金鑰未啟用使用者隔離。")
     return ServiceUser(
-        id=row["id"],
+        id=owner,
         username="app:" + row["id"],
         display_name=row["name"],
         role="member",
@@ -83,14 +106,15 @@ class ServiceStore:
         with closing(self._connect()) as db:
             db.executescript(_SCHEMA)
         with self._transaction() as db:
-            if not any(
-                row["name"] == "key_version"
-                for row in db.execute("PRAGMA table_info(service_apps)")
-            ):
-                db.execute(
-                    "ALTER TABLE service_apps ADD COLUMN "
-                    "key_version INTEGER NOT NULL DEFAULT 1"
-                )
+            columns = {
+                r["name"] for r in db.execute("PRAGMA table_info(service_apps)")
+            }
+            for name, default in (("key_version", 1), ("require_subject", 0)):
+                if name not in columns:
+                    db.execute(
+                        f"ALTER TABLE service_apps ADD COLUMN {name} "
+                        f"INTEGER NOT NULL DEFAULT {default}"
+                    )
 
     def _connect(self):
         db = sqlite3.connect(self.log.path, timeout=10, isolation_level=None)
@@ -107,6 +131,16 @@ class ServiceStore:
         rid = body.get("releaseId")
         days = _days(body.get("days"))
         cancel = body.get("canCancel", False)
+        scoped = body.get("requireSubject", False)
+        if not isinstance(scoped, bool) or set(body) - {
+            "name",
+            "releaseId",
+            "revision",
+            "days",
+            "canCancel",
+            "requireSubject",
+        }:
+            raise accounts.AccountError("請確認應用欄位與使用者隔離設定。")
         if (
             not isinstance(name, str)
             or not 1 <= len(name.strip()) <= 64
@@ -116,7 +150,7 @@ class ServiceStore:
         if not isinstance(rid, str) or not isinstance(cancel, bool):
             raise accounts.AccountError("請指定發布版本及取消權限。")
         app_id = PREFIX + uuid.uuid4().hex
-        token = "ah_" + secrets.token_urlsafe(32)
+        token = _token(scoped)
         expires = time.time() + days * 86400
         with self._transaction() as db:
             row = db.execute(
@@ -135,8 +169,8 @@ class ServiceStore:
                 )
             db.execute(
                 """INSERT INTO service_apps
-                (id,name,token_hash,release_id,revision,can_cancel,expires)
-                VALUES(?,?,?,?,?,?,?)""",
+                (id,name,token_hash,release_id,revision,can_cancel,expires,
+                require_subject) VALUES(?,?,?,?,?,?,?,?)""",
                 (
                     app_id,
                     name.strip(),
@@ -145,6 +179,7 @@ class ServiceStore:
                     row["revision"],
                     cancel,
                     expires,
+                    scoped,
                 ),
             )
             self.log.record_in(
@@ -153,11 +188,17 @@ class ServiceStore:
                 actor=actor,
                 target=app_id,
                 address=address,
-                detail={"release": rid, "days": days, "canCancel": cancel},
+                detail={
+                    "release": rid,
+                    "days": days,
+                    "canCancel": cancel,
+                    "requireSubject": scoped,
+                },
             )
         return {
             "id": app_id,
             "token": token,
+            "requireSubject": scoped,
             "expiresAt": expires * 1000,
             "keyVersion": 1,
         }
@@ -180,7 +221,6 @@ class ServiceStore:
                 "請提供目前的金鑰版本，可另指定有效天數。"
             )
         days = _days(body["days"]) if "days" in body else None
-        token = "ah_" + secrets.token_urlsafe(32)
         with self._transaction() as db:
             now = time.time()
             row = db.execute(_LIVE + " AND a.id=?", (now, app_id)).fetchone()
@@ -188,6 +228,8 @@ class ServiceStore:
                 raise accounts.AccountError(
                     "應用已失效或金鑰已換發，請重新整理後再確認。", 409
                 )
+            scoped = bool(row["require_subject"])
+            token = _token(scoped)
             expires = row["expires"] if days is None else now + days * 86400
             db.execute(
                 "UPDATE service_apps SET token_hash=?, key_version=?, "
@@ -209,6 +251,7 @@ class ServiceStore:
         return {
             "id": app_id,
             "token": token,
+            "requireSubject": scoped,
             "expiresAt": expires * 1000,
             "keyVersion": version + 1,
         }
@@ -275,7 +318,7 @@ class ServiceStore:
         with closing(self._connect()) as db:
             rows = db.execute(
                 f"""SELECT a.id,a.name,a.release_id,
-                a.can_cancel,a.expires,a.key_version,
+                a.can_cancel,a.expires,a.key_version,a.require_subject,
                 a.revoked, r.status,r.revision=a.revision AS current,
                 r.author,r.agent_name,r.version,g.name AS audience
                 FROM service_apps a
@@ -303,6 +346,7 @@ class ServiceStore:
                     else {}
                 ),
                 "canCancel": bool(r["can_cancel"]),
+                "requireSubject": bool(r["require_subject"]),
                 "keyVersion": r["key_version"],
                 "expiresAt": r["expires"] * 1000,
                 "status": "revoked"
@@ -336,17 +380,23 @@ class ServiceStore:
                 detail=None,
             )
 
-    def authenticate(self, header: str) -> ServiceUser | None:
+    def authenticate(
+        self, header: str, subjects: tuple[str, ...] = ()
+    ) -> ServiceUser | None:
         scheme, _, token = header.partition(" ")
         if scheme.lower() != "bearer" or not re.fullmatch(
-            r"ah_[A-Za-z0-9_-]{43}", token
+            r"ah_(?:user_)?[A-Za-z0-9_-]{43}", token
         ):
             return None
         with closing(self._connect()) as db:
             row = db.execute(
                 _LIVE + " AND a.token_hash=?", (time.time(), _digest(token))
             ).fetchone()
-        return _identity(row) if row else None
+        if not row or bool(row["require_subject"]) != (
+            len(token) == len("ah_user_") + 43
+        ):
+            return None
+        return _identity(row, subjects)
 
     def active(self, app_id: str, key_version: int | None = None) -> bool:
         """已受理任務依應用授權繼續。HTTP 請求在等待後另核對原金鑰版本。"""
@@ -379,7 +429,7 @@ class ServiceStore:
         with self._transaction() as db:
             if not db.execute(
                 _LIVE + " AND a.id=? AND a.key_version=?",
-                (time.time(), user.id, user.key_version),
+                (time.time(), principal_id(user.id), user.key_version),
             ).fetchone():
                 raise accounts.AccountError("應用授權已失效。", 401)
             try:

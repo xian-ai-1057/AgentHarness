@@ -131,17 +131,23 @@ export const api = {
     releaseId: string;
     revision: number;
     canCancel: boolean;
+    requireSubject: boolean;
   }) =>
-    request<{ id: string; token: string; expiresAt: number }>(
-      "POST",
-      "/admin/apps",
-      body,
-    ),
+    request<{
+      id: string;
+      token: string;
+      expiresAt: number;
+      requireSubject?: boolean;
+    }>("POST", "/admin/apps", body),
   rotateApp: (app: ServiceApp, days?: number) =>
-    request<{ token: string }>("POST", `/admin/apps/${app.id}/rotate`, {
-      keyVersion: app.keyVersion,
-      days,
-    }),
+    request<{ token: string; requireSubject?: boolean }>(
+      "POST",
+      `/admin/apps/${app.id}/rotate`,
+      {
+        keyVersion: app.keyVersion,
+        days,
+      },
+    ),
   revokeApp: (id: string) => request("DELETE", `/admin/apps/${id}`),
   capacity: () => request<RunCapacity>("GET", "/admin/capacity"),
   setDraining: (draining: boolean, revision: string) =>

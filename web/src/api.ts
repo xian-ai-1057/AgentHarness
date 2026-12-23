@@ -45,6 +45,8 @@ import type {
   PermissionSettings,
   PersonalKnowledgeBase,
   ProjectInfo,
+  ReviewAction,
+  ReviewQueue,
   RunCapacity,
   SearchResult,
   SessionDetail,
@@ -263,6 +265,15 @@ export const api = {
     request<McpTestResult>("POST", "/admin/mcp/test", server),
 
   // 自建 Agent（features.userAgents）。
+  submitAgent: (id: string, updatedAt: number) =>
+    request("POST", `/agents/${id}/submit`, { updatedAt }),
+  reviewQueue: () => request<ReviewQueue>("GET", "/admin/releases"),
+  reviewAgent: (
+    id: string,
+    revision: number,
+    action: ReviewAction,
+    groupId?: string,
+  ) => request("POST", `/admin/releases/${id}`, { revision, action, groupId }),
   userAgents: () => request<UserAgentList>("GET", "/agents"),
   createUserAgent: (agent: UserAgentInput) =>
     request<UserAgentInfo>("POST", "/agents", agent),

@@ -1648,6 +1648,7 @@ class TestProjectChoices:
             "audit": True,
             # 自建 Agent（本機模式也有，擁有者是本機使用者）。
             "userAgents": True,
+            "teamAgents": False,
             "mcpServers": True,
             # 管理平台的 Skills 與 Agent 頁。
             "skillAdmin": True,

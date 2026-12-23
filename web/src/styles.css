@@ -4004,6 +4004,7 @@ h3 {
 
 .agent-card-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 4px;
 }
@@ -4917,4 +4918,32 @@ button.skill-card:focus-visible {
   margin-left: auto;
   margin-right: 10px;
   font-variant-numeric: tabular-nums;
+}
+
+.team-releases {
+  margin-bottom: 32px;
+  overflow-wrap: anywhere;
+}
+.team-releases .member-list {
+  margin-top: 12px;
+}
+.team-releases .release-author {
+  display: block;
+  margin-top: 4px;
+}
+.team-releases summary {
+  cursor: pointer;
+}
+.team-releases pre {
+  white-space: pre-wrap;
+  font: inherit;
+  max-height: 16rem;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.team-releases select {
+  max-width: 100%;
+  width: auto;
 }

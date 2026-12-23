@@ -123,6 +123,18 @@ export function formatTime(ms: number): string {
 export function describeDetail(entry: AuditEntry): string {
   const detail = entry.detail as Record<string, unknown>;
   switch (entry.action) {
+    case "agent.submit":
+    case "agent.approve":
+    case "agent.reject":
+    case "agent.retire":
+    case "agent.restore":
+      return [
+        `v${detail.version}`,
+        detail.groupId && `群組 ${detail.groupId}`,
+        detail.release,
+      ]
+        .filter(Boolean)
+        .join(" · ");
     case "auth.login_failed":
       return FAILURE_LABELS[String(detail.reason)] ?? "";
     case "member.create": {

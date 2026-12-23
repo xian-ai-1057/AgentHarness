@@ -308,10 +308,12 @@ export function Conversation({ id }: { id: string }) {
     project && optionsEnabled(project)
       ? {
           models,
-          skills: choosableSkills(project, agentInfo),
-          defaultSkills: agentDefaultSkills(project, agentInfo),
+          skills: agentInfo?.team ? [] : choosableSkills(project, agentInfo),
+          defaultSkills: agentInfo?.team
+            ? []
+            : agentDefaultSkills(project, agentInfo),
           tools: agentInfo ? agentTools(project, agentInfo) : [],
-          knowledgeBases: project.knowledgeBases ?? [],
+          knowledgeBases: agentInfo?.team ? [] : (project.knowledgeBases ?? []),
           defaultKnowledge: agentKnowledge(project, agentInfo),
           value: optionsValue,
           fallbackModel: agentInfo?.model,

@@ -91,6 +91,7 @@ from harness.web import knowledge_eval as eval_web
 from harness.web import mcp_admin
 from harness.web import migration
 from harness.web import personal_knowledge as personal_lib
+from harness.web import releases
 from harness.web import skill_admin
 from harness.web import uploads as uploads_lib
 from harness.web import user_agents as user_agents_lib
@@ -306,6 +307,7 @@ class Workspace:
         groups: groups_lib.GroupStore | None = None,
         maintainers: knowledge_admin.MaintainerStore | None = None,
         user_agents: user_agents_lib.UserAgentStore | None = None,
+        release_store: releases.ReleaseStore | None = None,
         personal: personal_lib.PersonalKnowledgeStore | None = None,
     ) -> None:
         """建立 Workspace。
@@ -323,6 +325,7 @@ class Workspace:
             maintainers: 知識庫的維護者（帳號模式才有）；None 時只有
                 管理者能管理知識庫。
             user_agents: 使用者自建的 agent；None 時不提供這個功能。
+            release_store: 帳號模式的團隊 Agent 版本庫。
             personal: 個人知識庫；預設存在專案的 .harness/harness.db。
 
         Raises:
@@ -342,6 +345,7 @@ class Workspace:
         self._groups = groups if auth_mode == "accounts" else None
         self._maintainers = maintainers if auth_mode == "accounts" else None
         self._user_agents = user_agents
+        self._releases = release_store if self._groups else None
         self.personal = personal or personal_lib.PersonalKnowledgeStore(
             project.root
         )
@@ -552,6 +556,7 @@ class Workspace:
                 "personalKnowledge": self.personal.limits().enabled,
                 "audit": True,
                 "userAgents": self._user_agents is not None,
+                "teamAgents": self._releases is not None,
                 "mcpServers": True,
                 "skillAdmin": True,
                 "agentAdmin": True,
@@ -680,6 +685,7 @@ class Workspace:
         )
         with _group_errors():
             group = store.update_group(group_id, changes)
+        self._stop_revoked_team_runs()
         self.refresh_project()
         return group.info()
 
@@ -689,6 +695,7 @@ class Workspace:
         with _group_errors():
             group = store.get_group(group_id)
             store.delete_group(group_id)
+        self._stop_revoked_team_runs()
         self.refresh_project()
         assert group is not None
         return group.info()
@@ -708,6 +715,7 @@ class Workspace:
         store = self._require_groups()
         with _group_errors():
             groups = store.set_groups_of(user_id, group_ids)
+        self._stop_revoked_team_runs()
         self.refresh_project()
         return [item.id for item in groups if not item.builtin]
 
@@ -2268,11 +2276,14 @@ class Workspace:
         return [*self._visible_bases(access), *self._personal_bases(user)]
 
     def _agent_bases(
-        self, agent: str, visible: list[knowledge_lib.KnowledgeBase]
+        self,
+        agent: str,
+        visible: list[knowledge_lib.KnowledgeBase],
+        record: user_agents_lib.UserAgent | None = None,
     ) -> list[str] | None:
         """agent 預設搜尋的知識庫（只留這個人可以用的）；沒有設定時 None。"""
         ids = {base.id for base in visible}
-        own = self._user_agent(agent)
+        own = record or self._user_agent(agent)
         if own is not None:
             if not own.knowledge_bases:
                 return None
@@ -2396,7 +2407,7 @@ class Workspace:
             self._check_capacity(user)
         else:
             state = self._create(user, agent, persist=False)
-            own = self._own_agent(user, agent)
+            own = self._runnable_custom(user, agent)
             if own is not None:
                 state.agent_label = own.name
             state.category = category
@@ -4217,17 +4228,99 @@ class Workspace:
             if model.strip() not in names:
                 raise WebError(400, f"沒有 {model.strip()} 這個模型可以選")
 
+    def _release_store(self) -> releases.ReleaseStore:
+        if self._releases is None:
+            raise WebError(404, "團隊 Agent 需要帳號模式。")
+        return self._releases
+
+    def review_queue(self, user: accounts_lib.User) -> dict[str, Any]:
+        if not self._live_admin(user):
+            raise WebError(403, "只有管理者可以審核")
+        return {
+            "releases": self._release_store().history(),
+            "groups": self.group_names(),
+        }
+
+    def _check_shared(
+        self, user: accounts_lib.User, item: user_agents_lib.UserAgent
+    ) -> None:
+        if (
+            set(item.knowledge_bases) - self.project.knowledge_bases.keys()
+            or set(item.skills) - self._available_skills().keys()
+        ):
+            raise WebError(400, "請移除個人或已停用的知識庫與技能後再送審。")
+        self._check_agent_resources(user, item.info())
+
+    def submit_agent(
+        self, user: accounts_lib.User, agent_id: str, updated: Any, address: str
+    ) -> None:
+        store = self._release_store()
+        item = self._require_own_agent(user, agent_id)
+        if updated != item.updated_at * 1000:
+            raise WebError(409, "草稿已變更，請重新整理後再送審。")
+        self._check_shared(user, item)
+        with _user_agent_errors():
+            store.submit(user, item, address)
+        self._emit({"type": "project"}, user.id)
+
+    def review_agent(
+        self,
+        user: accounts_lib.User,
+        rid: str,
+        body: dict[str, Any],
+        address: str,
+    ) -> None:
+        if not self._live_admin(user):
+            raise WebError(403, "只有管理者可以審核")
+        with _user_agent_errors():
+            withdrawn = self._release_store().decide(
+                user,
+                rid,
+                body,
+                address,
+                lambda item: self._check_shared(user, item),
+            )
+        if withdrawn:
+            for state in self._states.values():
+                if state.agent == withdrawn and state.task is not None:
+                    state.stop_notice = "團隊 Agent 版本已下架，請重新選擇。"
+                    state.task.cancel()
+        self.refresh_project()
+
+    def _stop_revoked_team_runs(self) -> None:
+        if self._releases is None:
+            return
+        for state in self._states.values():
+            if (
+                state.task is not None
+                and releases.is_team(state.agent)
+                and not self._releases.active(state.agent, state.owner)
+            ):
+                state.stop_notice = "已失去團隊 Agent 的使用權限。"
+                state.task.cancel()
+
+    def _runnable_custom(
+        self, user: accounts_lib.User, name: str
+    ) -> user_agents_lib.UserAgent | None:
+        if releases.is_team(name):
+            return self._release_store().active(name, user.id)
+        return self._own_agent(user, name)
+
     def _user_agent(self, name: str | None) -> user_agents_lib.UserAgent | None:
         """name 是自建 agent 時找出它；不是或已經刪除時為 None。"""
         if self._user_agents is None or not user_agents_lib.is_key(name):
             return None
         assert name is not None
+        if releases.is_team(name):
+            return self._releases.active(name) if self._releases else None
         return self._user_agents.get(user_agents_lib.id_of(name))
 
     def _own_agent(
         self, user: accounts_lib.User, name: str | None
     ) -> user_agents_lib.UserAgent | None:
         """這個人自己建立的 agent；別人的一律當成不存在。"""
+        if releases.is_team(name):
+            return None
         found = self._user_agent(name)
         return (
             found if found is not None and found.owner_id == user.id else None
@@ -4237,7 +4330,7 @@ class Workspace:
         """name 是專案的 agent，或這個人自己建立的 agent。"""
         return (
             name in self.project.agents
-            or self._own_agent(user, name) is not None
+            or self._runnable_custom(user, name) is not None
         )
 
     def _require_agent(self, user: accounts_lib.User, name: str) -> None:
@@ -4273,7 +4366,7 @@ class Workspace:
 
         個人知識庫已經刪除、換了主人或功能被管理者關掉時略過。
         """
-        if not self.personal.limits().enabled:
+        if not record.owner_id or not self.personal.limits().enabled:
             return []
         found = []
         for base_id in record.knowledge_bases:
@@ -4304,7 +4397,7 @@ class Workspace:
         if bases:
             search = knowledge_lib.search_tool(bases, None, 5)
             tools[search.name] = search
-        available = self._available_skills(owner_id=record.owner_id)
+        available = self._available_skills(owner_id=record.owner_id or None)
         chosen_skills = [
             available[name][0] for name in record.skills if name in available
         ]
@@ -4346,10 +4439,24 @@ class Workspace:
         access: groups_lib.Access,
         bases: list[knowledge_lib.KnowledgeBase],
     ) -> list[dict[str, Any]]:
-        """專案資訊裡這個人自己建立的 agent（AgentInfo 加上 custom）。"""
+        """個人草稿和群組可見的版本，只回傳對話選單需要的欄位。"""
         if self._user_agents is None:
             return []
         found = []
+        history = {}
+        if self._releases:
+            history = self._releases.statuses(user.id)
+            for team in self._releases.visible(user.id):
+                found.append(
+                    {
+                        **self._agent_info(
+                            team.key, hidden, models, access, team
+                        ),
+                        "label": team.name,
+                        "team": {"starters": list(team.starters)},
+                        "knowledge": self._agent_bases(team.key, bases, team),
+                    }
+                )
         for record in self._user_agents.owned_by(user.id):
             info = self._agent_info(record.key, hidden, models, access)
             found.append(
@@ -4359,6 +4466,14 @@ class Workspace:
                     "custom": {
                         "id": record.id,
                         "starters": list(record.starters),
+                        **(
+                            {
+                                "updatedAt": record.updated_at * 1000,
+                                "releases": history.get(record.id, []),
+                            }
+                            if self._releases
+                            else {}
+                        ),
                     },
                     "knowledge": self._agent_bases(record.key, bases),
                 }
@@ -4409,9 +4524,14 @@ class Workspace:
         """
         access = access or self._access(user)
         if user_agents_lib.is_key(agent):
-            # 自建的 agent 不歸群組的 agent 清單管，但只有建立的人能用；
-            # 它的工具與知識庫在執行時依群組再限制一次。
-            if self._own_agent(user, agent) is None:
+            if releases.is_team(agent) and not self._runnable_custom(
+                user, agent
+            ):
+                raise WebError(403, "版本已下架或你已不在發布群組內。")
+            if (
+                not releases.is_team(agent)
+                and self._own_agent(user, agent) is None
+            ):
                 raise WebError(400, "這個 Agent 已經刪除了，請開一段新的對話。")
         elif not access.allows("agents", agent):
             raise WebError(
@@ -4425,15 +4545,20 @@ class Workspace:
         hidden: set[int] | None = None,
         models: list[dict[str, Any]] | None = None,
         access: groups_lib.Access = groups_lib.FULL_ACCESS,
+        record: user_agents_lib.UserAgent | None = None,
     ) -> dict[str, Any]:
-        agent = self._agent_entry(name)
+        agent = (
+            self._build_user_agent(record)
+            if record
+            else self._agent_entry(name)
+        )
         hidden = hidden or set()
         model = agent.model or llm.default_model()
         # 群組沒有開放 agent 自己的模型時，畫面上顯示實際會用的模型。
         if access.models is not None and model not in access.models:
             model = models[0]["name"] if models else model
         own = self._overrides.get(name, {})
-        custom = self._user_agent(name)
+        custom = record or self._user_agent(name)
         if custom is not None and custom.model:
             own = {**own, "model": custom.model}
         env_model = os.environ.get("HARNESS_MODEL")
@@ -4587,6 +4712,12 @@ class Workspace:
         """檢查要改的選項，回傳合併後完整的選項。"""
         if not isinstance(changes, dict):
             raise WebError(400, "options 必須是物件")
+        if releases.is_team(agent_name) and (
+            changes.get("knowledge") is not None or changes.get("skills")
+        ):
+            raise WebError(
+                400, "團隊版本的知識庫與技能由管理者審核，無法自行加掛。"
+            )
         options = dict(current)
         if "model" in changes:
             model = changes["model"]
@@ -4673,6 +4804,10 @@ class Workspace:
         換成套用過選項的副本，執行到一半轉交時仍然用這段對話選的模型與
         skills。
         """
+        if releases.is_team(state.agent):
+            self._check_run_allowed(
+                state.run_user or accounts_lib.LOCAL_USER, state.agent
+            )
         active = self._active_agent(state)
         agent = self._with_options(
             state, active, self._run_model(state, active), {}
@@ -4762,7 +4897,7 @@ class Workspace:
         hidden = self._hidden_tools(user, access)
 
         def convert(item: tools_lib.Tool) -> tools_lib.Tool | None:
-            if id(item) in hidden and item is not shell.run_command:
+            if id(item) in hidden:
                 return None
             if legacy and (
                 item is shell.run_command
@@ -4870,7 +5005,22 @@ class Workspace:
         # 管理者關掉的、群組沒有開放的 skill，agent 自己設定的也不給。
         copy.skills = [item for item in copy.skills if item.name in available]
         usable = self._usable_tools(state, copy.tools)
-        copy.skills = self._with_default_skills(state, copy, available, usable)
+        if releases.is_team(agent.name):
+            access = self._access(state.run_user or accounts_lib.LOCAL_USER)
+            copy.skills = [
+                item
+                for item in copy.skills
+                if access.allows("skills", item.name)
+                and available[item.name][1] != SKILL_PERSONAL
+                and item.name not in (options.get("disabledSkills") or [])
+            ]
+            available = {
+                item.name: available[item.name] for item in copy.skills
+            }
+        else:
+            copy.skills = self._with_default_skills(
+                state, copy, available, usable
+            )
         # 需要的工具這一輪用不到的 skill 不列出（例如群組沒有沙盒）。
         chosen = [
             available[n][0]
@@ -4896,7 +5046,10 @@ class Workspace:
             )
         else:
             hint = ""
-        if options.get("knowledge") is not None:
+        if (
+            not releases.is_team(agent.name)
+            and options.get("knowledge") is not None
+        ):
             copy.tools = self._chosen_knowledge(
                 agent.name,
                 copy.tools,
@@ -5196,7 +5349,11 @@ class Workspace:
         label = None
         if user_agents_lib.is_key(state.agent):
             active_name = state.agent
-            own = self._user_agent(state.agent)
+            own = (
+                None
+                if releases.is_team(state.agent)
+                else self._user_agent(state.agent)
+            )
             label = own.name if own is not None else state.agent_label
         else:
             entry = self.project.agents[state.agent]

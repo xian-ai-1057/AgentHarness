@@ -164,6 +164,7 @@ from harness.web import knowledge_admin
 from harness.web import knowledge_eval as knowledge_eval_web
 from harness.web import mcp_admin
 from harness.web import office as office_lib
+from harness.web import releases
 from harness.web import skill_admin
 from harness.web import uploads as uploads_lib
 from harness.web import user_agents as user_agents_lib
@@ -372,8 +373,12 @@ def create_app(
     owner = None
     if mode == "accounts":
         owner = ensure_admin(store, password).id
+    log = audit_lib.AuditLog.for_project(project.root)
     workspace = workspace_lib.Workspace(
         project,
+        release_store=releases.ReleaseStore(log)
+        if mode == "accounts"
+        else None,
         model_fn=model_fn,
         max_upload_bytes=max_upload_bytes,
         auth_mode=mode,
@@ -414,7 +419,7 @@ def create_app(
     app[_LOGINS] = asyncio.Semaphore(LOGIN_CONCURRENCY)
     app[_PROXIES] = proxies
     app[_LOCAL_KEY] = local_key if mode == "local" else None
-    app[_AUDIT] = audit_lib.AuditLog.for_project(project.root)
+    app[_AUDIT] = log
     if project.ontology is not None:
         project.ontology.on_action = _ontology_auditor(app[_AUDIT])
     workspace.on_eval_finished = _eval_auditor(app[_AUDIT])
@@ -1295,6 +1300,34 @@ def _user_agent_routes(routes: web.RouteTableDef) -> None:
             request, "agent.create", target=agent["name"], detail=detail(agent)
         )
         return _json(agent, status=201)
+
+    @routes.post(one + "/submit")
+    async def submit_agent(request: web.Request) -> web.Response:
+        body = await _body(request)
+        _ws(request).submit_agent(
+            _user(request),
+            request.match_info["agent_id"],
+            body.get("updatedAt"),
+            client_address(request),
+        )
+        return _json({"ok": True}, status=201)
+
+    @routes.get("/api/admin/releases")
+    async def review_queue(request: web.Request) -> web.Response:
+        _require_admin(request)
+        return _json(_ws(request).review_queue(_user(request)))
+
+    @routes.post("/api/admin/releases/{rid:[0-9a-f]{32}}")
+    async def review_agent(request: web.Request) -> web.Response:
+        _require_admin(request)
+        body = await _body(request)
+        _ws(request).review_agent(
+            _user(request),
+            request.match_info["rid"],
+            body,
+            client_address(request),
+        )
+        return _json({"ok": True})
 
     @routes.patch(one)
     async def update_agent(request: web.Request) -> web.Response:

@@ -1,0 +1,275 @@
+"""團隊 Agent 的版本、審核與群組可見性。與帳號和稽核共用 SQLite 交易。"""
+
+import dataclasses
+import json
+import sqlite3
+import time
+import uuid
+from collections.abc import Callable
+from contextlib import closing
+from typing import Any
+
+from harness.web import accounts
+from harness.web import audit
+from harness.web import groups
+from harness.web.user_agents import UserAgent
+from harness.web.user_agents import UserAgentError
+
+PREFIX = "user:team-"
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_releases (
+    id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    author TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    snapshot TEXT NOT NULL,
+    submitted REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    group_id TEXT,
+    reviewer TEXT,
+    revision INTEGER NOT NULL,
+    UNIQUE(agent_id, version)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_pending ON agent_releases(agent_id)
+    WHERE status='pending';
+CREATE UNIQUE INDEX IF NOT EXISTS one_published ON agent_releases(agent_id)
+    WHERE status='published';
+CREATE INDEX IF NOT EXISTS releases_owner ON agent_releases(owner_id);
+"""
+# 群組移除後立即失效。即使是管理者，執行也要屬於發布對象。
+_LIVE = """SELECT r.* FROM agent_releases r
+    JOIN access_groups g ON g.id=r.group_id WHERE r.status='published'"""
+_MEMBER = """ AND (g.id=? OR EXISTS (SELECT 1 FROM group_members m
+    WHERE m.group_id=g.id AND m.user_id=?))"""
+_ACTIONS = {
+    "approve": ("pending", "published"),
+    "reject": ("pending", "rejected"),
+    "retire": ("published", "retired"),
+    "restore": ("retired", "published"),
+}
+
+
+def is_team(key: str | None) -> bool:
+    return bool(key and key.startswith(PREFIX))
+
+
+def _snapshot(row: sqlite3.Row) -> UserAgent:
+    data = json.loads(row["snapshot"])
+    for field in ("skills", "toolsets", "starters", "knowledge_bases"):
+        data[field] = tuple(data[field])
+    return UserAgent(**data)
+
+
+def _published(row: sqlite3.Row) -> UserAgent:
+    item = _snapshot(row)
+    return dataclasses.replace(
+        item,
+        id="team-" + row["id"],
+        owner_id="",
+        name=f"{item.name} · v{row['version']}",
+    )
+
+
+def _revision(db: sqlite3.Connection, agent_id: str) -> int:
+    return db.execute(
+        "SELECT coalesce(max(revision),0) FROM agent_releases WHERE agent_id=?",
+        (agent_id,),
+    ).fetchone()[0]
+
+
+class ReleaseStore:
+    def __init__(self, log: audit.AuditLog):
+        self.log = log
+        with closing(self._connect()) as db:
+            db.executescript(_SCHEMA)
+
+    def _connect(self):
+        db = sqlite3.connect(self.log.path, timeout=10, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def visible(self, user_id: str) -> list[UserAgent]:
+        with closing(self._connect()) as db:
+            return [
+                _published(row)
+                for row in db.execute(
+                    _LIVE + _MEMBER + " ORDER BY r.submitted DESC",
+                    (groups.EVERYONE_ID, user_id),
+                )
+            ]
+
+    def active(self, key: str, user_id: str | None = None) -> UserAgent | None:
+        query = _LIVE + " AND r.id=?"
+        args = [key[len(PREFIX) :]]
+        if user_id is not None:
+            query += _MEMBER
+            args.extend([groups.EVERYONE_ID, user_id])
+        with closing(self._connect()) as db:
+            row = db.execute(query, args).fetchone()
+            return _published(row) if row else None
+
+    def statuses(self, owner_id: str) -> dict[str, list[dict[str, Any]]]:
+        """選單只取最新與發布中版本，避免每次重新讀取所有歷史指示。"""
+        result: dict[str, list[dict[str, Any]]] = {}
+        with closing(self._connect()) as db:
+            for aid, version, status in db.execute(
+                """SELECT agent_id, version, status FROM agent_releases r
+                WHERE owner_id=? AND (status='published' OR version=(
+                    SELECT MAX(version) FROM agent_releases
+                    WHERE agent_id=r.agent_id))
+                ORDER BY version DESC""",
+                (owner_id,),
+            ):
+                result.setdefault(aid, []).append(
+                    {"version": version, "status": status}
+                )
+        return result
+
+    def history(self) -> list[dict[str, Any]]:
+        query = """SELECT *,max(revision) OVER(PARTITION BY agent_id) AS current
+            FROM agent_releases ORDER BY submitted DESC"""
+        with closing(self._connect()) as db:
+            return [
+                {
+                    "id": row["id"],
+                    "agentId": row["agent_id"],
+                    "author": row["author"],
+                    "version": row["version"],
+                    "status": row["status"],
+                    "revision": row["current"],
+                    "groupId": row["group_id"],
+                    "submittedAt": row["submitted"] * 1000,
+                    "reviewer": row["reviewer"],
+                    "agent": _snapshot(row).info(),
+                    "ownerId": row["owner_id"],
+                }
+                for row in db.execute(query)
+            ]
+
+    def submit(
+        self, user: accounts.User, item: UserAgent, address: str
+    ) -> None:
+        with accounts._Transaction(self._connect()) as db:
+            if db.execute(
+                "SELECT 1 FROM agent_releases "
+                "WHERE agent_id=? AND status='pending'",
+                (item.id,),
+            ).fetchone():
+                raise UserAgentError("已有待審版本。", 409)
+            version = db.execute(
+                "SELECT coalesce(max(version),0)+1 FROM agent_releases "
+                "WHERE agent_id=?",
+                (item.id,),
+            ).fetchone()[0]
+            rid = uuid.uuid4().hex
+            db.execute(
+                """INSERT INTO agent_releases
+                (id,agent_id,owner_id,author,version,snapshot,submitted,revision)
+                VALUES (?,?,?,?,?,?,?,?)""",
+                (
+                    rid,
+                    item.id,
+                    user.id,
+                    user.username,
+                    version,
+                    json.dumps(dataclasses.asdict(item)),
+                    time.time(),
+                    _revision(db, item.id) + 1,
+                ),
+            )
+            self.log.record_in(
+                db,
+                "agent.submit",
+                actor=user,
+                address=address,
+                target=item.name,
+                detail={"release": rid, "version": version, "agentId": item.id},
+            )
+
+    def decide(
+        self,
+        user: accounts.User,
+        rid: str,
+        body: dict[str, Any],
+        address: str,
+        validate: Callable[[UserAgent], None],
+    ) -> str | None:
+        """同一草稿的所有版本共用 revision，以免舊畫面覆蓋別人剛發布的版本。"""
+        action = body.get("action")
+        if not isinstance(action, str) or action not in _ACTIONS:
+            raise UserAgentError("無效的操作")
+        before, after = _ACTIONS[action]
+        # 資源檢查會開其他連線。先查不可變的送審內容，取得寫鎖後再比對狀態。
+        if after == "published":
+            with closing(self._connect()) as db:
+                frozen = db.execute(
+                    "SELECT * FROM agent_releases WHERE id=?", (rid,)
+                ).fetchone()
+            if not frozen:
+                raise UserAgentError("找不到版本", 404)
+            if frozen["status"] != before:
+                raise UserAgentError("版本狀態已變更，請重新整理。", 409)
+            if frozen["owner_id"] == user.id:
+                raise UserAgentError("請由另一位管理者審核或復原。", 403)
+            validate(_snapshot(frozen))
+        with accounts._Transaction(self._connect()) as db:
+            row = db.execute(
+                "SELECT * FROM agent_releases WHERE id=?", (rid,)
+            ).fetchone()
+            if not row:
+                raise UserAgentError("找不到版本", 404)
+            if user.id == row["owner_id"] and action != "retire":
+                raise UserAgentError("請由另一位管理者審核或復原。", 403)
+            aid = row["agent_id"]
+            revision = _revision(db, aid)
+            if (
+                row["status"] != before
+                or type(body.get("revision")) is not int
+                or body["revision"] != revision
+            ):
+                raise UserAgentError("版本狀態已變更，請重新整理。", 409)
+            item = _snapshot(row)
+            group_id = row["group_id"]
+            withdrawn = rid if action == "retire" else None
+            if after == "published":
+                if action == "approve":
+                    group_id = body.get("groupId")
+                if (
+                    not isinstance(group_id, str)
+                    or not db.execute(
+                        "SELECT 1 FROM access_groups WHERE id=?", (group_id,)
+                    ).fetchone()
+                ):
+                    raise UserAgentError("請選擇有效的發布群組。")
+                current = db.execute(
+                    "SELECT id FROM agent_releases "
+                    "WHERE agent_id=? AND status='published'",
+                    (aid,),
+                ).fetchone()
+                if current:
+                    withdrawn = current[0]
+                    db.execute(
+                        "UPDATE agent_releases SET status='retired' WHERE id=?",
+                        (withdrawn,),
+                    )
+            db.execute(
+                """UPDATE agent_releases SET status=?, group_id=?, revision=?,
+                reviewer=coalesce(reviewer,?) WHERE id=?""",
+                (after, group_id, revision + 1, user.username, rid),
+            )
+            self.log.record_in(
+                db,
+                "agent." + action,
+                actor=user,
+                address=address,
+                target=item.name,
+                detail={
+                    "release": rid,
+                    "version": row["version"],
+                    "agentId": aid,
+                    "groupId": group_id,
+                    "withdrawn": withdrawn,
+                },
+            )
+            return PREFIX + withdrawn if withdrawn else None

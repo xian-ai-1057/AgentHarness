@@ -661,8 +661,8 @@ harness web --port 8080     # 換埠號
   [說明文件的「稽核紀錄」](https://agent-harness-docs-ten.vercel.app/guide/web#稽核紀錄)）。
 - **自建 Agent**（Python 版）：每個人在側欄的「Agent」頁建立自己的 agent：
   名稱、說明、指示、開場建議、預設模型，以及要用的工具、知識庫與技能。
-  只列出所屬群組開放的工具與知識庫，執行時也照群組再限制一次；只有自己
-  看得到（見
+  草稿僅供本人使用。帳號模式可送審，由另一位管理者核准後發布給指定群組。
+  [團隊版本與復原](docs/guide/web.md#團隊-agent)沿用使用者本身的權限（見
   [說明文件的「自建 Agent」](https://agent-harness-docs-ten.vercel.app/guide/web#自建-agent)）。
 - **知識庫頁**（Python 版）：側欄的「知識庫」列出群組開放的公司知識庫，
   每個人也能建立只有自己能用的個人知識庫、拖曳上傳文件，再「用這個知識庫

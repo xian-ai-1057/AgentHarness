@@ -1,7 +1,7 @@
 /**
  * 管理平台 → Agent（Python 版，features.agentAdmin）：管理者新增與修改
  * 公司的 agent，也就是專案的 agents/*.md。成員自建的 agent 在 Agent 頁，
- * 只有建立的人能用；這裡的 agent 是提供給大家的。
+ * 送審後在團隊版本區審核。
  *
  * - 網頁上能改說明、指示、工具、skills 與預設搜尋的知識庫；其他設定
  *   （model、subagents、handoffs…）原樣保留，只能改檔案。
@@ -26,12 +26,13 @@ import type {
 } from "../../../../src/web/protocol.ts";
 import { toolsetText } from "../../agents.ts";
 import { api } from "../../api.ts";
-import { refreshProject } from "../../store.ts";
+import { refreshProject, useStore } from "../../store.ts";
 import { CheckList } from "../AgentsView.tsx";
 import { AddIcon } from "../Icons.tsx";
 import { Modal } from "../shell/Dialog.tsx";
 import { Field } from "../shell/Field.tsx";
 import { showToast } from "../shell/toast.tsx";
+import { TeamReleases } from "./TeamReleases.tsx";
 
 const NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 
@@ -55,6 +56,7 @@ const EMPTY: Draft = {
 };
 
 export function Agents() {
+  const project = useStore((s) => s.project);
   const [list, setList] = useState<AdminAgentList>();
   const [loadError, setLoadError] = useState<string>();
   const [editing, setEditing] = useState<AdminAgentInfo | "new">();
@@ -74,12 +76,15 @@ export function Agents() {
 
   return (
     <section aria-labelledby="h-agents" className="settings-body">
+      {project?.features?.teamAgents && (
+        <TeamReleases userId={project.auth?.user.id} />
+      )}
       <div className="members-head">
         <div>
-          <h2 id="h-agents">Agent</h2>
+          <h2 id="h-agents">公司 Agent</h2>
           <p className="lead">
             {
-              "公司提供給大家的 agent（專案的 agents/*.md）。可以改說明、指示、工具、skills 與預設搜尋的知識庫；誰能用哪些工具與知識庫仍由「群組」決定。成員自建的 agent 只有建立的人看得到，不在這裡。"
+              "公司提供給大家的 agent（專案的 agents/*.md）。可以改說明、指示、工具、skills 與預設搜尋的知識庫；誰能用哪些工具與知識庫仍由「群組」決定。"
             }
           </p>
         </div>

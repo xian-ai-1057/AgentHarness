@@ -1,0 +1,261 @@
+"""以真正 HTTP 帳號、群組、聊天和稽核驗收團隊 Agent。"""
+
+import asyncio
+import sqlite3
+
+import pytest
+
+from harness.web import accounts
+from harness.web import audit
+from tests import conftest
+from tests import test_web_accounts
+from tests.test_web_accounts import password_of
+from tests.test_web_accounts import user_id
+from tests.test_web_user_agents import LAWYER
+from tests.test_web_user_agents import tool_names
+
+site = test_web_accounts.site
+fast_hash = test_web_accounts.fast_hash
+
+
+async def actors(s):
+    return [
+        await s.login(name, password_of(name))
+        for name in ("boss", "alice", "bob")
+    ]
+
+
+async def submit(person, draft):
+    return (
+        await person.api(
+            "POST",
+            f"/agents/{draft['id']}/submit",
+            {"updatedAt": draft["updatedAt"]},
+        )
+    )[0]
+
+
+async def queue(boss):
+    status, info = await boss.api("GET", "/admin/releases")
+    assert status == 200
+    return info["releases"]
+
+
+async def decide(person, item, action, group=None):
+    return (
+        await person.api(
+            "POST",
+            "/admin/releases/" + item["id"],
+            {"revision": item["revision"], "action": action, "groupId": group},
+        )
+    )[0]
+
+
+async def visible(person):
+    _, project = await person.api("GET", "/project")
+    return [a for a in project["agents"] if a.get("team")]
+
+
+async def test_frozen_snapshot_member_scope_and_tools(site):
+    s = await site(script=[conftest.text_response("ok")])
+    boss, alice, bob = await actors(s)
+    _, group = await boss.api(
+        "POST",
+        "/admin/groups",
+        {"name": "測試組", "members": [user_id(s.root, "bob")]},
+    )
+    _, draft = await alice.api("POST", "/agents", LAWYER)
+    assert await submit(bob, draft) == 404
+    assert await submit(alice, draft) == 201
+    assert await submit(alice, draft) == 409
+    assert (await bob.api("GET", "/admin/releases"))[0] == 403
+    [v1] = await queue(boss)
+    assert not await visible(bob)
+    assert await decide(alice, v1, "approve", "everyone") == 403
+    assert await decide(boss, v1, "approve", "missing") == 400
+    await alice.api(
+        "PATCH", "/agents/" + draft["id"], {"instructions": "未核准的話"}
+    )
+    assert await submit(alice, draft) == 409
+    assert await decide(boss, v1, "approve", group["id"]) == 200
+    assert await decide(boss, v1, "approve", "everyone") == 409
+    assert not await visible(alice)
+    [team] = await visible(bob)
+    assert "instructions" not in team and "custom" not in team
+    payload = {"agent": team["name"], "text": "問"}
+    assert (await alice.api("POST", "/sessions", payload))[0] == 404
+    await boss.api("PATCH", "/admin/groups/everyone", {"toolsets": []})
+    for options in ({"skills": ["xlsx"]}, {"knowledge": ["default"]}):
+        assert (
+            await bob.api("POST", "/sessions", {**payload, "options": options})
+        )[0] == 400
+    status, chat = await bob.api("POST", "/sessions", payload)
+    assert status == 201
+    await bob.wait_idle(chat["id"])
+    request = s.model.requests[0]
+    system = request["messages"][0]["content"]
+    assert LAWYER["instructions"] in system and "未核准" not in system
+    assert "read_file" not in tool_names(request)
+    await boss.api("PATCH", "/admin/groups/" + group["id"], {"members": []})
+    assert not await visible(bob)
+    path = "/sessions/" + chat["id"]
+    assert (await bob.api("POST", path + "/messages", {"text": "再問"}))[
+        0
+    ] == 403
+    assert (await bob.api("GET", path))[0] == 200
+    await boss.api("DELETE", "/admin/groups/" + group["id"])
+    assert (await bob.api("POST", "/sessions", payload))[0] == 404
+    assert len(s.model.requests) == 1
+    _, data = await boss.api("GET", "/admin/audit?category=agent")
+    assert [x["action"] for x in data["entries"]] == [
+        "agent.approve",
+        "agent.update",
+        "agent.submit",
+        "agent.create",
+    ]
+    assert "instructions" not in str(data)
+    assert data["entries"][0]["detail"]["groupId"] == group["id"]
+
+
+async def test_two_reviewers_replace_retire_restore_without_broadening(site):
+    s = await site(
+        users=(("boss", "admin"), ("alice", "member"), ("bob", "admin"))
+    )
+    boss, alice, bob = await actors(s)
+    _, group = await boss.api(
+        "POST",
+        "/admin/groups",
+        {"name": "小組", "members": [user_id(s.root, "alice")]},
+    )
+    _, draft = await alice.api("POST", "/agents", LAWYER)
+    await submit(alice, draft)
+    [v1] = await queue(boss)
+    results = await asyncio.gather(
+        decide(boss, v1, "approve", group["id"]),
+        decide(bob, v1, "approve", group["id"]),
+    )
+    assert sorted(results) == [200, 409]
+    [first] = await visible(alice)
+    _, draft = await alice.api(
+        "PATCH", "/agents/" + draft["id"], {"name": "第二版"}
+    )
+    await submit(alice, draft)
+    v2, stale = await queue(boss)
+    assert await decide(boss, v2, "approve", "everyone") == 200
+    assert await decide(boss, stale, "restore") == 409
+    [second] = await visible(alice)
+    assert second["name"] != first["name"]
+    assert (
+        await alice.api(
+            "POST", "/sessions", {"agent": first["name"], "text": "問"}
+        )
+    )[0] == 404
+    v2, v1 = await queue(boss)
+    assert await decide(boss, v1, "restore", "everyone") == 200
+    assert await visible(alice) == [first] and not await visible(bob)
+    v2, v1 = await queue(boss)
+    assert await decide(boss, v1, "retire") == 200
+    assert not await visible(alice)
+    await boss.api("DELETE", "/admin/groups/" + group["id"])
+    assert await decide(boss, (await queue(boss))[1], "restore") == 400
+    await submit(alice, draft)
+    assert await decide(boss, (await queue(boss))[0], "reject") == 200
+    assert await decide(boss, (await queue(boss))[0], "restore") == 409
+
+
+async def test_no_self_review_or_personal_knowledge(site):
+    s = await site()
+    boss, alice, _ = await actors(s)
+    _, base = await alice.api("POST", "/my/knowledge", {"name": "私有筆記"})
+    _, personal = await alice.api(
+        "POST", "/agents", {**LAWYER, "knowledgeBases": [base["id"]]}
+    )
+    assert await submit(alice, personal) == 400
+    assert not await queue(boss)
+    _, draft = await boss.api("POST", "/agents", LAWYER)
+    assert await submit(boss, draft) == 201
+    [item] = await queue(boss)
+    assert await decide(boss, item, "approve", "everyone") == 403
+    assert not await visible(alice)
+
+
+def test_audit_failure_rolls_back(tmp_path, monkeypatch):
+    from harness.web import releases
+    from harness.web import user_agents
+
+    log = audit.AuditLog.for_project(tmp_path)
+    store = releases.ReleaseStore(log)
+    item = user_agents.UserAgent("a", "alice", "測試")
+
+    def failed(*args, **kwargs):
+        raise sqlite3.OperationalError("disk full")
+
+    monkeypatch.setattr(log, "record_in", failed)
+    with pytest.raises(sqlite3.OperationalError):
+        store.submit(accounts.LOCAL_USER, item, "")
+    assert not store.history()
+
+
+@pytest.mark.parametrize("operation", ["retire", "remove"])
+async def test_stop_pending_tool_on_revocation(site, operation):
+    s = await site([conftest.tool_response(test_web_accounts.WRITE)])
+    boss, alice, bob = await actors(s)
+    _, group = await boss.api(
+        "POST",
+        "/admin/groups",
+        {"name": "群組", "members": [user_id(s.root, "bob")]},
+    )
+    _, draft = await alice.api("POST", "/agents", LAWYER)
+    assert await submit(alice, draft) == 201
+    assert (
+        await decide(boss, (await queue(boss))[0], "approve", group["id"])
+        == 200
+    )
+    [shared] = await visible(bob)
+    await bob.listen()
+    _, chat = await bob.api(
+        "POST", "/sessions", {"agent": shared["name"], "text": "寫"}
+    )
+    await bob.wait_for("approval")
+    if operation == "remove":
+        await boss.api("PATCH", "/admin/groups/" + group["id"], {"members": []})
+    else:
+        assert await decide(boss, (await queue(boss))[0], "retire") == 200
+    detail = await bob.wait_idle(chat["id"])
+    assert detail["summary"]["status"] == "stopped"
+    assert not (
+        test_web_accounts.private(s.root, user_id(s.root, "bob")) / "a.md"
+    ).exists()
+
+
+async def test_no_unreviewed_skills_or_hidden_shell(site):
+    from tests.test_web_skills import NOTES
+
+    s = await site(
+        script=[conftest.text_response("好")], extra="sandbox: true\n"
+    )
+    boss, alice, bob = await actors(s)
+    for person in (alice, bob):
+        assert (await person.api("POST", "/my/skills", NOTES))[0] == 201
+    _, draft = await alice.api(
+        "POST",
+        "/agents",
+        {**LAWYER, "skills": [NOTES["name"]], "toolsets": ["shell"]},
+    )
+    assert await submit(alice, draft) == 400
+    _, draft = await alice.api(
+        "PATCH", "/agents/" + draft["id"], {"skills": []}
+    )
+    assert await submit(alice, draft) == 201
+    assert (
+        await decide(boss, (await queue(boss))[0], "approve", "everyone") == 200
+    )
+    await boss.api("PATCH", "/admin/groups/everyone", {"toolsets": []})
+    [team] = await visible(bob)
+    _, chat = await bob.api(
+        "POST", "/sessions", {"agent": team["name"], "text": "問"}
+    )
+    await bob.wait_idle(chat["id"])
+    req = s.model.requests[0]
+    assert NOTES["name"] not in str(req["messages"])
+    assert "run_command" not in tool_names(req)

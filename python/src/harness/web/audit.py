@@ -65,6 +65,11 @@ ACTIONS = {
     "knowledge.eval_import": "匯入評測題庫",
     "knowledge.eval_run": "執行知識庫評測",
     "knowledge.eval_done": "知識庫評測完成",
+    "agent.submit": "送審團隊 Agent",
+    "agent.approve": "核准發布團隊 Agent",
+    "agent.reject": "退回團隊 Agent",
+    "agent.retire": "下架團隊 Agent",
+    "agent.restore": "復原團隊 Agent",
     "agent.create": "建立自己的 Agent",
     "agent.update": "修改自己的 Agent",
     "agent.delete": "刪除自己的 Agent",
@@ -269,45 +274,58 @@ class AuditLog:
         Raises:
             ValueError: 不認得這個動作代碼。
         """
+        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        with accounts_lib._Transaction(db):
+            return self.record_in(
+                db,
+                action,
+                actor=actor,
+                target=target,
+                detail=detail,
+                address=address,
+            )
+
+    def record_in(
+        self,
+        db: sqlite3.Connection,
+        action: str,
+        *,
+        actor: accounts_lib.User | None,
+        target: str,
+        detail: dict[str, Any] | None,
+        address: str,
+    ) -> Entry:
+        """和業務異動共用同一個 BEGIN IMMEDIATE，任一失敗就整筆復原。"""
+        if not db.in_transaction:
+            raise ValueError("寫入稽核紀錄需要交易")
         if action not in ACTIONS:
             raise ValueError(f"不認得這個稽核動作：{action}")
         detail_text = _detail_text(detail or {})
         actor_id = actor.id if actor else ""
         actor_name = actor.username if actor else ""
-        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
-        try:
-            # 讀前一筆的雜湊與寫入要在同一個交易裡，同時寫入時才不會分岔。
-            db.execute("BEGIN IMMEDIATE")
-            row = db.execute(
-                "SELECT seq, hash FROM audit_log ORDER BY seq DESC LIMIT 1"
-            ).fetchone()
-            seq = (row[0] + 1) if row else 1
-            prev_hash = row[1] if row else _GENESIS
-            at = self._clock()
-            values = (
-                seq,
-                at,
-                actor_id,
-                actor_name,
-                action,
-                str(target),
-                detail_text,
-                address,
-            )
-            digest = _hash(prev_hash, values)
-            db.execute(
-                "INSERT INTO audit_log (seq, at, actor_id, actor_name, "
-                "action, target, detail, address, prev_hash, hash) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (*values, prev_hash, digest),
-            )
-            db.execute("COMMIT")
-        except BaseException:
-            if db.in_transaction:
-                db.execute("ROLLBACK")
-            raise
-        finally:
-            db.close()
+        row = db.execute(
+            "SELECT seq, hash FROM audit_log ORDER BY seq DESC LIMIT 1"
+        ).fetchone()
+        seq = (row[0] + 1) if row else 1
+        prev_hash = row[1] if row else _GENESIS
+        at = self._clock()
+        values = (
+            seq,
+            at,
+            actor_id,
+            actor_name,
+            action,
+            str(target),
+            detail_text,
+            address,
+        )
+        digest = _hash(prev_hash, values)
+        db.execute(
+            "INSERT INTO audit_log (seq, at, actor_id, actor_name, "
+            "action, target, detail, address, prev_hash, hash) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (*values, prev_hash, digest),
+        )
         return Entry(
             seq,
             at,

@@ -368,6 +368,7 @@ export interface ServerFeatures {
    * 所屬群組開放的工具組與知識庫（見 UserAgentInfo）。
    */
   userAgents?: boolean;
+  teamAgents?: boolean;
   /**
    * 管理者掛載的 MCP 伺服器（Python 版）：管理平台的「MCP」頁可以新增
    * 遠端 MCP 伺服器，工具和其他工具組一樣依存取群組開放（見 McpServerInfo）。
@@ -1034,7 +1035,13 @@ export interface AgentInfo {
   /** 顯示的名稱（自建的 agent）；沒有時顯示 name。 */
   label?: string;
   /** 這個人自己建立的 agent 才有。 */
-  custom?: { id: string; starters: string[] };
+  custom?: {
+    id: string;
+    starters: string[];
+    updatedAt?: number;
+    releases?: ReleaseStatus[];
+  };
+  team?: { starters: string[] };
   description: string;
   tools: string[];
   /** 實際使用的模型名稱；都沒設定時為 null。 */
@@ -1281,6 +1288,29 @@ export interface UserAgentInfo extends UserAgentInput {
   key: string;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface ReleaseStatus {
+  version: number;
+  status: "pending" | "published" | "retired" | "rejected";
+}
+
+export interface AgentRelease extends ReleaseStatus {
+  ownerId: string;
+  id: string;
+  agentId: string;
+  agent: UserAgentInfo;
+  author: string;
+  reviewer: string | null;
+  revision: number;
+  groupId: string | null;
+  submittedAt: number;
+}
+
+export type ReviewAction = "approve" | "reject" | "retire" | "restore";
+export interface ReviewQueue {
+  releases: AgentRelease[];
+  groups: Record<string, string>;
 }
 
 export interface UserAgentList {

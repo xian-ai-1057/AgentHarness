@@ -669,7 +669,7 @@ function DeleteMemberDialog({
     >
       <p>
         帳號會被刪除，連同他的對話、記憶、我的檔案、個人知識庫與自建 Agent
-        一起清掉，<strong>無法復原</strong>。稽核紀錄會保留。
+        草稿一起清掉，<strong>無法復原</strong>。送審版本與稽核紀錄會保留。
       </p>
       <p>只是暫時不讓他登入、想保留資料的話，請改用「停用」。</p>
       <Field

@@ -2369,6 +2369,21 @@ class TestRunCapacity:
         assert status == 201
         assert (await boss.wait_idle(c["id"]))["summary"]["status"] == "done"
 
+    async def test_shutdown_wakes_idle_event_streams(self, site):
+        s = await site()
+        app = s.client.server.app
+        streams = []
+        for name in ("alice", "bob"):
+            user = await s.login(name, password_of(name))
+            stream = await s.client.get("/api/events", headers=user.headers)
+            assert b"hello" in await stream.content.readuntil(b"\n\n")
+            streams.append(stream)
+        await app.shutdown()
+        async with asyncio.timeout(2):
+            await asyncio.gather(*(stream.read() for stream in streams))
+        assert not app[server_lib._STREAMS]
+        assert app[server_lib._WORKSPACE].capacity.slow_streams == 0
+
     async def test_overflow_reconnect_and_listener_isolation(self, site):
         s = await site()
         alice = await s.login("alice", password_of("alice"))

@@ -19,6 +19,8 @@ export function ServiceApps({ queue }: { queue: ReviewQueue }) {
   const [apps, setApps] = useState<ServiceApp[]>([]);
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
+  const [rotating, setRotating] = useState<ServiceApp>();
+  const [days, setDays] = useState("");
   const [revoking, setRevoking] = useState<ServiceApp>();
   const [secret, setSecret] = useState("");
   const labels = new Map(
@@ -44,7 +46,7 @@ export function ServiceApps({ queue }: { queue: ReviewQueue }) {
   return (
     <section aria-label="應用金鑰">
       <p className="help">
-        每組金鑰代表獨立應用，只能呼叫一個已發布版本。換版或下架後須重新簽發。需要人工核准的工具會被拒絕。
+        換發保留原應用和任務紀錄。簽發會建立獨立應用，限用一個已發布版本。換版後需重新簽發。需要人工核准的工具會被拒絕。
       </p>
       <div className="agent-card-actions">
         <button
@@ -76,17 +78,30 @@ export function ServiceApps({ queue }: { queue: ReviewQueue }) {
                 {labels.get(a.releaseId)} · 執行與查詢{a.canCancel && "、取消"}
               </div>
               <div className="member-meta">
-                {formatTime(a.expiresAt)} 到期 · {a.id.slice(-8)}
+                {formatTime(a.expiresAt)} 到期 · {a.id.slice(-8)} · 金鑰版本{" "}
+                {a.keyVersion}
               </div>
             </div>
             {a.status === "active" && (
-              <button
-                type="button"
-                className="btn btn-outline btn-sm"
-                onClick={() => setRevoking(a)}
-              >
-                撤銷
-              </button>
+              <div className="agent-card-actions">
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  onClick={() => {
+                    setDays("");
+                    setRotating(a);
+                  }}
+                >
+                  換發
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  onClick={() => setRevoking(a)}
+                >
+                  撤銷
+                </button>
+              </div>
             )}
           </li>
         ))}
@@ -116,6 +131,38 @@ export function ServiceApps({ queue }: { queue: ReviewQueue }) {
           />,
           document.body,
         )}
+      {rotating &&
+        createPortal(
+          <ConfirmDialog
+            title={`換發「${rotating.name}」的金鑰？`}
+            confirmLabel="確認換發"
+            disabled={days !== "" && !/^([1-9]|[1-8][0-9]|90)$/.test(days)}
+            onClose={() => setRotating(undefined)}
+            onConfirm={async () => {
+              const result = await api.rotateApp(
+                rotating,
+                days ? Number(days) : undefined,
+              );
+              setSecret(result.token);
+              void load();
+            }}
+          >
+            <p>
+              {labels.get(rotating.releaseId)} · 應用 {rotating.id.slice(-8)}
+            </p>
+            <p>
+              舊金鑰立即失效。新金鑰可查詢原有結果，沿用原權限和請求識別碼。已受理與排隊中的任務會繼續執行。
+            </p>
+            <Field
+              label="新有效天數（選填）"
+              inputMode="numeric"
+              value={days}
+              onChange={(e) => setDays(e.target.value)}
+              hint={`留白保留原期限 ${formatTime(rotating.expiresAt)}。填 1 至 90 天會從現在起重新計算，包含進行中的任務。`}
+            />
+          </ConfirmDialog>,
+          document.body,
+        )}
       {revoking &&
         createPortal(
           <ConfirmDialog
@@ -128,7 +175,7 @@ export function ServiceApps({ queue }: { queue: ReviewQueue }) {
               await load();
             }}
           >
-            會停止此應用正在執行的任務，並停止提供既有結果。此動作無法復原。
+            會撤銷此應用目前的金鑰，包含剛換發的金鑰，並停止所有執行中與排隊中的任務及結果查詢。此動作無法復原。
           </ConfirmDialog>,
           document.body,
         )}

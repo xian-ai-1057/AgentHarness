@@ -123,6 +123,11 @@ export const api = {
       "/admin/apps",
       body,
     ),
+  rotateApp: (app: ServiceApp, days?: number) =>
+    request<{ token: string }>("POST", `/admin/apps/${app.id}/rotate`, {
+      keyVersion: app.keyVersion,
+      days,
+    }),
   revokeApp: (id: string) => request("DELETE", `/admin/apps/${id}`),
   capacity: () => request<RunCapacity>("GET", "/admin/capacity"),
   setDraining: (draining: boolean, revision: string) =>

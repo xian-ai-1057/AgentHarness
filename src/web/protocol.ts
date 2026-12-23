@@ -1340,6 +1340,7 @@ export interface AgentRelease extends ReleaseStatus {
 }
 
 export interface ServiceApp {
+  keyVersion: number;
   id: string;
   name: string;
   releaseId: string;

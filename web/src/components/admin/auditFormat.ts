@@ -123,6 +123,12 @@ export function formatTime(ms: number): string {
 export function describeDetail(entry: AuditEntry): string {
   const detail = entry.detail as Record<string, unknown>;
   switch (entry.action) {
+    case "service.rotate":
+      return [
+        `金鑰版本 ${detail.keyVersion}`,
+        detail.days == null ? "保留原期限" : `重新計算 ${detail.days} 天`,
+        `${formatTime(Number(detail.expiresAt))} 到期`,
+      ].join(" · ");
     case "service.issue":
       return [
         `版本 ${detail.release}`,
@@ -132,7 +138,13 @@ export function describeDetail(entry: AuditEntry): string {
     case "mcp.dispatch":
       return [detail.tool, detail.session].filter(Boolean).join(" · ");
     case "service.run":
-      return String(detail.agent ?? "");
+    case "service.cancel":
+      return [
+        detail?.agent,
+        detail?.keyVersion && `金鑰版本 ${detail.keyVersion}`,
+      ]
+        .filter(Boolean)
+        .join(" · ");
     case "agent.submit":
     case "agent.approve":
     case "agent.reject":

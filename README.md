@@ -665,7 +665,7 @@ harness web --port 8080     # 換埠號
   草稿僅供本人使用。帳號模式可送審，由另一位管理者核准後發布給指定群組。
   [團隊版本與復原](docs/guide/web.md#團隊-agent)沿用使用者本身的權限（見
   [說明文件的「自建 Agent」](https://agent-harness-docs-ten.vercel.app/guide/web#自建-agent)）。
-- **[應用 API](python/README.md#應用-api)**（Python 版）可為已發布的團隊版本簽發獨立應用金鑰，支援執行、查詢、選配取消、去重與撤銷。提供 [OpenAPI 契約](python/examples/service-api.yaml)與 [Python 範例](python/examples/service_client.py)。
+- **[應用 API](python/README.md#應用-api)**（Python 版）可為已發布的團隊版本簽發獨立應用金鑰，支援執行、查詢、選配取消、去重、換發與撤銷。提供 [OpenAPI 契約](python/examples/service-api.yaml)與 [Python 範例](python/examples/service_client.py)。
 - **知識庫頁**（Python 版）：側欄的「知識庫」列出群組開放的公司知識庫，
   每個人也能建立只有自己能用的個人知識庫、拖曳上傳文件，再「用這個知識庫
   開新對話」；數量與容量上限由管理者在 `harness.yaml` 設定（見

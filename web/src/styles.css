@@ -4899,3 +4899,22 @@ button.skill-card:focus-visible {
 .kb-delete-files {
   margin-top: 12px;
 }
+
+.capacity-usage {
+  display: grid;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.capacity-usage strong {
+  font-size: 28px;
+}
+.capacity-usage progress {
+  width: 100%;
+  height: 10px;
+  accent-color: var(--accent);
+}
+.capacity-number {
+  margin-left: auto;
+  margin-right: 10px;
+  font-variant-numeric: tabular-nums;
+}

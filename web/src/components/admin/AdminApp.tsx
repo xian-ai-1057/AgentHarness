@@ -19,6 +19,7 @@ import {
   AgentIcon,
   ArrowLeftIcon,
   BookIcon,
+  CapacityIcon,
   CheckIcon,
   ChipIcon,
   ListIcon,
@@ -33,6 +34,7 @@ import { Link } from "../Sidebar.tsx";
 import { UserMenu } from "../shell/UserMenu.tsx";
 import { Agents } from "./Agents.tsx";
 import { Audit } from "./Audit.tsx";
+import { Capacity } from "./Capacity.tsx";
 import { Classification } from "./Classification.tsx";
 import { Groups } from "./Groups.tsx";
 import { Knowledge } from "./Knowledge.tsx";
@@ -55,6 +57,7 @@ export const ADMIN_LABELS: Record<AdminSection, string> = {
   classification: "資料分級",
   members: "成員",
   groups: "群組",
+  capacity: "對話容量",
   audit: "稽核紀錄",
 };
 
@@ -68,6 +71,7 @@ const ADMIN_ICONS: Record<AdminSection, typeof ChipIcon> = {
   classification: LockIcon,
   members: UserIcon,
   groups: UsersIcon,
+  capacity: CapacityIcon,
   audit: ListIcon,
 };
 
@@ -193,6 +197,7 @@ function AdminMain({ section }: { section: AdminSection }) {
             section === "mcp" ||
             section === "knowledge" ||
             section === "classification" ||
+            section === "capacity" ||
             section === "audit"
               ? project.name
               : `${project.name} / harness.yaml`}
@@ -224,6 +229,7 @@ function AdminMain({ section }: { section: AdminSection }) {
             {section === "mcp" && <McpServers />}
             {section === "knowledge" && <Knowledge />}
             {section === "classification" && <Classification />}
+            {section === "capacity" && <Capacity />}
             {section === "audit" && <Audit />}
           </div>
         </div>

@@ -4,6 +4,8 @@
     "includes": [
       "**",
       "!dist",
+      "!**/.harness",
+      "!.*-test-output",
       "!node_modules",
       "!**/.venv",
       "!package-lock.json",

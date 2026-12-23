@@ -117,6 +117,18 @@ describe("帳號模式與角色", () => {
     expect(adminSections(admin)).toEqual(["model", "permissions", "members"]);
   });
 
+  it("容量頁只開放給支援功能的管理者", () => {
+    for (const role of ["admin", "member"] as const) {
+      const p = project(
+        { accounts: true, capacity: true },
+        {
+          auth: { mode: "accounts", user: user(role) },
+        },
+      );
+      expect(adminSections(p).includes("capacity")).toBe(role === "admin");
+    }
+  });
+
   it("伺服器支援存取群組時多了群組", () => {
     const admin = project(
       { accounts: true, groups: true },

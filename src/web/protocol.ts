@@ -377,6 +377,8 @@ export interface ServerFeatures {
   skillAdmin?: boolean;
   /** 管理平台的「Agent」頁：新增與修改公司的 agent（agents/*.md）。 */
   agentAdmin?: boolean;
+  /** Python Web 程序的對話容量與超載統計。 */
+  capacity?: boolean;
   /** 個人 skill（帳號模式）：每個人在 /skills 建立自己的 skill。 */
   personalSkills?: boolean;
   /** 知識庫的文件版本、生效期間與題庫回歸評測（Python 版）。 */
@@ -1426,4 +1428,16 @@ export interface AdminAgentList {
     /** 管理平台掛載的 MCP 伺服器（在「MCP 工具」頁指定 agent）。 */
     mcpServers: string[];
   };
+}
+
+/** GET /api/admin/capacity，僅限管理者。 */
+export interface RunCapacity {
+  maxRuns: number;
+  maxRunsPerUser: number;
+  active: number;
+  peak: number;
+  started: number;
+  rejectedPerUser: number;
+  rejectedGlobal: number;
+  slowStreams: number;
 }

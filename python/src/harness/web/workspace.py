@@ -555,6 +555,7 @@ class Workspace:
                 "mcpServers": True,
                 "skillAdmin": True,
                 "agentAdmin": True,
+                "capacity": True,
                 "personalSkills": self.auth_mode == "accounts",
                 "knowledgeGovernance": True,
                 "classification": True,

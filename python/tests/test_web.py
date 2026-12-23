@@ -1652,6 +1652,7 @@ class TestProjectChoices:
             # 管理平台的 Skills 與 Agent 頁。
             "skillAdmin": True,
             "agentAdmin": True,
+            "capacity": True,
             # 個人 skill 只在帳號模式（本機模式用公司 skill）。
             "personalSkills": False,
             # 知識庫的文件版本、題庫評測，以及管理平台的資料分級頁。

@@ -22,6 +22,7 @@ export type AdminSection =
   | "classification"
   | "members"
   | "groups"
+  | "capacity"
   | "audit";
 
 export const ADMIN_SECTIONS: AdminSection[] = [
@@ -34,5 +35,6 @@ export const ADMIN_SECTIONS: AdminSection[] = [
   "classification",
   "members",
   "groups",
+  "capacity",
   "audit",
 ];

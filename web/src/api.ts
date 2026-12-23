@@ -45,6 +45,7 @@ import type {
   PermissionSettings,
   PersonalKnowledgeBase,
   ProjectInfo,
+  RunCapacity,
   SearchResult,
   SessionDetail,
   SessionOptions,
@@ -106,6 +107,7 @@ async function request<T>(
 }
 
 export const api = {
+  capacity: () => request<RunCapacity>("GET", "/admin/capacity"),
   project: () => request<ProjectInfo>("GET", "/project"),
   sessions: () => request<SessionSummary[]>("GET", "/sessions"),
   session: (id: string) => request<SessionDetail>("GET", `/sessions/${id}`),

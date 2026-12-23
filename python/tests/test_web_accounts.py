@@ -100,13 +100,8 @@ class Person:
         assert response.status == 200
 
         async def read() -> None:
-            buffer = ""
-            async for chunk in response.content.iter_any():
-                buffer += chunk.decode()
-                while "\n\n" in buffer:
-                    block, buffer = buffer.split("\n\n", 1)
-                    if block.startswith("data: "):
-                        self.events.append(json.loads(block[6:]))
+            async for event in conftest.sse_events(response.content.iter_any()):
+                self.events.append(event)
 
         self._reader = asyncio.create_task(read())
         await self.until(lambda: any(e["type"] == "hello" for e in self.events))
@@ -114,6 +109,9 @@ class Person:
     async def until(self, predicate) -> None:
         async with asyncio.timeout(3):
             while not predicate():
+                if self._reader and self._reader.done():
+                    self._reader.result()
+                    raise AssertionError("SSE 提早結束")
                 await asyncio.sleep(0.01)
 
     async def wait_for(self, kind: str, predicate=lambda event: True):

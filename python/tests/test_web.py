@@ -91,14 +91,9 @@ class Harness:
         response = await self.client.get("/api/events")
 
         async def read() -> None:
-            buffer = ""
-            async for chunk in response.content.iter_any():
-                buffer += chunk.decode()
-                while "\n\n" in buffer:
-                    block, buffer = buffer.split("\n\n", 1)
-                    if block.startswith("data: "):
-                        self.events.append(json.loads(block[6:]))
-                        self._changed.set()
+            async for event in conftest.sse_events(response.content.iter_any()):
+                self.events.append(event)
+                self._changed.set()
 
         self._reader = asyncio.create_task(read())
         await self.wait_for("hello")
@@ -3223,3 +3218,22 @@ async def test_capacity_immediate_cancel_and_retry(
     finally:
         await ws.close()
         loaded.close()
+
+
+async def test_sse_approval_across_utf8_boundaries():
+    event = {"type": "approval", "arguments": {"text": "試算結果 🧮"}}
+    data = (
+        ": ping\n\ndata: "
+        + json.dumps(event, ensure_ascii=False)
+        + "\n\ndata: {}\n\n"
+    ).encode()
+
+    async def chunks(cut):
+        yield data[:cut]
+        yield data[cut:]
+
+    for cut in range(1, len(data)):
+        assert [e async for e in conftest.sse_events(chunks(cut))] == [
+            event,
+            {},
+        ]

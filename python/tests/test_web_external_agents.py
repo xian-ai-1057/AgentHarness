@@ -135,8 +135,16 @@ async def test_loss_of_access_during_approval(site, remote, mode):
     elif mode == "reconnect":
         await boss.api("POST", "/admin/mcp/helper/reconnect", {})
     decision = "deny" if mode == "deny" else "once"
-    assert (await alice.api("POST", path, {"decision": decision}))[0] == 200
-    await alice.wait_idle(sid)
+    status, _ = await alice.api("POST", path, {"decision": decision})
+    if mode == "revoke":
+        assert status == 404
+        await alice.wait_for("run_stopped")
+        detail = await alice.wait_idle(sid)
+        assert detail["summary"]["status"] == "stopped"
+        assert not detail["approvals"] and len(s.model.requests) == 1
+    else:
+        assert status == 200
+        await alice.wait_idle(sid)
     assert not remote[1].exists()
 
 

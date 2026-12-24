@@ -274,6 +274,10 @@ class _State:
     # 這一輪是誰開始的、在哪個工作資料夾執行。
     run_user: accounts_lib.User | None = None
     run_folder: folders_lib.Folder | None = None
+    # 只用於群組縮權時取消既有工作，不能用來放行新的操作。
+    run_access: groups_lib.Access | None = None
+    run_audience: str | None = None
+    run_ontology_groups: frozenset[str] = frozenset()
     # 以下存在 .meta.json，伺服器重新啟動後仍然保留。
     custom_title: str | None = None
     # 這段對話放在哪個專案（見 harness.web.categories）；None 表示未分類。
@@ -309,6 +313,13 @@ class _State:
     routed_model: str | None = None
     # 這一輪的資料分級紀錄（沒有啟用時為 None）。
     tracker: classification_lib.Tracker | None = None
+
+    @property
+    def stopping(self) -> bool:
+        # 供應商可能攔下 CancelledError，仍須尊重這一輪的停用通知。
+        return self.stop_notice is not None or (
+            self.task is not None and self.task.cancelling() > 0
+        )
 
     def set_service_expiry(self, expires: float) -> None:
         assert self.task is not None
@@ -748,7 +759,7 @@ class Workspace:
         )
         with _group_errors():
             group = store.update_group(group_id, changes)
-        self._stop_revoked_team_runs()
+        self._stop_revoked_runs()
         self.refresh_project()
         return group.info()
 
@@ -758,7 +769,7 @@ class Workspace:
         with _group_errors():
             group = store.get_group(group_id)
             store.delete_group(group_id)
-        self._stop_revoked_team_runs()
+        self._stop_revoked_runs()
         self.refresh_project()
         assert group is not None
         return group.info()
@@ -778,7 +789,7 @@ class Workspace:
         store = self._require_groups()
         with _group_errors():
             groups = store.set_groups_of(user_id, group_ids)
-        self._stop_revoked_team_runs()
+        self._stop_revoked_runs(user_id)
         self.refresh_project()
         return [item.id for item in groups if not item.builtin]
 
@@ -2060,7 +2071,9 @@ class Workspace:
         if policy is None:
             state.tracker = None
             classification_lib.set_tracker(None)
-            return self._guard_model(user, self._model_fn, routed=False)
+            return self._guard_model(
+                user, self._model_fn, routed=False, state=state
+            )
         if state.classification and policy.rank(state.classification) < 0:
             raise classification_lib.ClassificationError(
                 "原對話的資料等級已不存在，請先請管理者確認設定。"
@@ -2088,7 +2101,7 @@ class Workspace:
             on_route,
             permitted=lambda: self._allowed_models(user),
         )
-        return self._guard_model(user, routed, routed=True)
+        return self._guard_model(user, routed, routed=True, state=state)
 
     def _routed_compaction(
         self,
@@ -2562,7 +2575,8 @@ class Workspace:
         if session_id:
             state = self._require(user, session_id)
             chosen = state.options
-            self._check_run_allowed(user, state.agent)
+            access = self._access(user)
+            own = self._check_run_allowed(user, state.agent, access)
         else:
             self._check_capacity(user)
             access = self._access(user)
@@ -2602,7 +2616,7 @@ class Workspace:
             first = pathlib.PurePosixPath(attachments[0]).name if notes else ""
             state.title = _title(text or first)
         message = "\n\n".join(part for part in (text, notes) if part)
-        self._start(state, message, user, folder)
+        self._start(state, message, user, folder, access, own)
         return self._summary(state)
 
     def _run_folder(
@@ -2660,14 +2674,15 @@ class Workspace:
         """
         state = self._require(user, session_id)
         self._assert_idle(state)
-        self._check_run_allowed(user, state.agent)
+        access = self._access(user)
+        own = self._check_run_allowed(user, state.agent, access)
         if not _resumable(state.session.messages):
             raise WebError(400, "這段對話沒有需要重試的內容")
         self._check_capacity(user)
         folder = self._run_folder(user, state.options["folder"])
         if state.stop_reason == INTERRUPTED_STOP_REASON:
             loop.close_dangling_tool_calls(state.session, _INTERRUPTED_RESULT)
-        self._start(state, None, user, folder)
+        self._start(state, None, user, folder, access, own)
         return self._summary(state)
 
     def compact(
@@ -2688,7 +2703,8 @@ class Workspace:
         """
         state = self._require(user, session_id)
         self._assert_idle(state)
-        self._check_run_allowed(user, state.agent)
+        access = self._access(user)
+        own = self._check_run_allowed(user, state.agent, access)
         instructions = instructions.strip()
         if len(instructions) > _COMPACT_INSTRUCTIONS_LIMIT:
             raise WebError(
@@ -2697,7 +2713,7 @@ class Workspace:
         folder = self._run_folder(user, state.options["folder"])
         self._check_capacity(user)
         state.compact_request = instructions
-        self._start(state, None, user, folder)
+        self._start(state, None, user, folder, access, own)
         if state.activity != {"kind": "queued"}:
             self._set_activity(state, {"kind": "compacting"})
         return self._summary(state)
@@ -3190,7 +3206,7 @@ class Workspace:
         if decision not in DECISIONS:
             raise WebError(400, f"decision 必須是 {'、'.join(DECISIONS)}")
         pending = state.approvals.get(approval_id)
-        if pending is None or pending.future.done():
+        if pending is None or pending.future.done() or state.stopping:
             raise WebError(404, "這個確認已經處理過，或已經失效")
         approval = pending.approval
         if approval.get("onceOnly") and decision in ("session", "always"):
@@ -3376,10 +3392,16 @@ class Workspace:
         text: str | None,
         user: accounts_lib.User,
         folder: folders_lib.Folder,
+        access: groups_lib.Access,
+        record: user_agents_lib.UserAgent | None,
     ) -> None:
         """設定好執行中的狀態，再把執行放進背景。"""
         self._idle.pop(state.session.id, None)
         state.run_user = user
+        state.run_access = access
+        state.run_audience = (
+            record.audience if isinstance(record, releases.Snapshot) else None
+        )
         state.run_folder = folder
         state.stop_notice = None
         state.status = "running"
@@ -3473,13 +3495,16 @@ class Workspace:
                 self._save_meta(state)
             # 只在同步組裝 agent 時重用同一次權限讀取。不可跨 await、
             # 跨回合或沿用到工具執行時的即時權限判斷。
-            self._setup_access = (user, self._access(user))
+            state.run_access = self._access(user)
+            self._setup_access = (user, state.run_access)
             try:
                 # 團隊版本由 _run_agent 再次核對發布狀態與群組。
                 if slot.ready is not None and not releases.is_team(state.agent):
                     self._check_run_allowed(user, state.agent)
                 agent = self._run_agent(state)
                 viewer = self._ontology_viewer(user)
+                if project.ontology is not None and not viewer.admin:
+                    state.run_ontology_groups = viewer.groups
                 model_fn = self._classified_model_fn(state, user)
             finally:
                 self._setup_access = None
@@ -3518,6 +3543,8 @@ class Workspace:
                 hide_dotfiles=folder.hide_dotfiles,
             )
             async for event in events:
+                if state.stopping:
+                    raise asyncio.CancelledError
                 # 帳號在執行中被停用（例如用 pyharness user disable）：
                 # 不再執行任何工具，直接停下來。
                 if event.type == "tool_call" and not self._live_active(user):
@@ -3547,6 +3574,9 @@ class Workspace:
             self._finish_run(state)
 
     def _finish_run(self, state: _State) -> None:
+        state.run_access = None
+        state.run_audience = None
+        state.run_ontology_groups = frozenset()
         state.queued_text = None
         state.compact_request = None
         self._keep_classification(state)
@@ -3745,7 +3775,7 @@ class Workspace:
             self._approver(state),
             extra_allow,
             is_admin,
-            lambda: self._live_active(user),
+            lambda: not state.stopping and self._live_active(user),
         )
 
     def _live_active(
@@ -3869,7 +3899,8 @@ class Workspace:
             )
             self._touch(state)
             try:
-                return await future
+                approved = await future
+                return approved and not state.stopping
             finally:
                 state.approvals.pop(approval["id"], None)
                 if state.task is not None and not state.task.cancelling():
@@ -4245,8 +4276,8 @@ class Workspace:
         """這個人可以使用的資源。
 
         agent、工具組與知識庫看所屬群組（見 groups.py；管理者與本機模式
-        不受限制），每次都讀最新的群組與角色，管理者在管理平台改了群組，
-        下一次讀取專案或下一輪對話就生效。模型看模型中台最近一次的回覆
+        不受限制），每次都讀最新的群組與角色，從管理平台縮減有效權限時，
+        另由 _stop_revoked_runs 取消受影響的回合。模型看模型中台最近一次的回覆
         （見 refresh_model_access）。
         """
         if self._setup_access is not None and self._setup_access[0] is user:
@@ -4281,17 +4312,14 @@ class Workspace:
         admin = self.auth_mode == "local" or self._live_admin(user)
         if isinstance(user, services.ServiceUser):
             group = self._require_groups().resource_group(user.group_id)
-            groups = [group] if group else []
+            names = frozenset((group.id, group.name)) if group else frozenset()
+        elif self._groups is not None:
+            names = self._groups.identifiers_for(user.id)
         else:
-            groups = (
-                self._groups.groups_of(user.id)
-                if self._groups is not None
-                else []
-            )
-        names = {item.id for item in groups} | {item.name for item in groups}
+            names = frozenset()
         return ontology_lib.Viewer(
             user=user.username,
-            groups=frozenset(names),
+            groups=names,
             admin=admin,
             knowledge_bases=None
             if access.knowledge_bases is None
@@ -4328,20 +4356,38 @@ class Workspace:
         return self._model_access.allowed(services.principal_id(user.id))
 
     def _guard_model(
-        self, user: accounts_lib.User, call: llm.ModelFn, *, routed: bool
+        self,
+        user: accounts_lib.User,
+        call: llm.ModelFn,
+        *,
+        routed: bool,
+        state: _State | None = None,
     ) -> llm.ModelFn:
         """工具、核准、壓縮與評測都可能跨越快取期限。先更新再決定分級路由。"""
 
+        def check_run() -> None:
+            if state is not None and state.stopping:
+                raise asyncio.CancelledError
+
         async def guarded(model, messages, tools, params):
             await self.refresh_model_access(user)
+            check_run()
             if not routed and self._model_access.required:
                 allowed = self._allowed_models(user)
                 if not allowed or model not in allowed:
                     raise classification_lib.ClassificationError(
                         "中台未開放這個模型，已經停止。"
                     )
-            async for item in call(model, messages, tools, params):
-                yield item
+            # 在主迴圈寫入對話或派送工具前攔下遲到的輸出。
+            # 部分模型在取消後會正常結束，或把取消轉成一般例外。
+            try:
+                async for item in call(model, messages, tools, params):
+                    check_run()
+                    yield item
+            except Exception:
+                check_run()
+                raise
+            check_run()
 
         return guarded
 
@@ -4665,18 +4711,54 @@ class Workspace:
                     state.task.cancel()
         self.refresh_project()
 
-    def _stop_revoked_team_runs(self) -> None:
-        if self._releases is None:
+    def _stop_revoked_runs(self, user_id: str | None = None) -> None:
+        """一次讀取群組，按成員或發布群組重算權限，避免逐回合查詢。"""
+        active = [
+            s
+            for s in self._states.values()
+            if s.task is not None and (user_id is None or s.owner == user_id)
+        ]
+        if not active:
             return
-        for state in self._states.values():
-            if (
-                state.task is not None
-                and releases.is_team(state.agent)
-                and state.run_user is not None
-                and not self._runnable_custom(state.run_user, state.agent)
-            ):
+        groups = {g.id: g for g in self._require_groups().list_groups()}
+        members = {s.owner: [groups[groups_lib.EVERYONE_ID]] for s in active}
+        for group in groups.values():
+            for uid in group.members:
+                if uid in members:
+                    members[uid].append(group)
+
+        @functools.cache
+        def scope(owner: str, app_group: str | None, admin: bool):
+            if app_group is None:
+                current = members[owner]
+            else:
+                current = [groups[app_group]] if app_group in groups else []
+            ids = {g.id for g in current}
+            names = ids | {g.name for g in current}
+            access = (
+                groups_lib.FULL_ACCESS if admin else groups_lib.union(current)
+            )
+            return ids, names, access
+
+        for state in active:
+            user = state.run_user
+            assert user is not None and state.task is not None
+            app = isinstance(user, services.ServiceUser)
+            ids, names, access = scope(
+                "" if app else user.id,
+                user.group_id if app else None,
+                user.is_admin,
+            )
+            if state.run_audience is not None and state.run_audience not in ids:
                 state.stop_notice = "已失去團隊 Agent 的使用權限。"
-                state.task.cancel()
+            elif (
+                state.run_access is not None
+                and not access.covers(state.run_access)
+            ) or not state.run_ontology_groups <= names:
+                state.stop_notice = "群組可用資源已縮減，這次執行已停止。"
+            else:
+                continue
+            state.task.cancel()
 
     def _runnable_custom(
         self, user: accounts_lib.User, name: str

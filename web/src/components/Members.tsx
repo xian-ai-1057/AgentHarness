@@ -606,9 +606,12 @@ function MemberGroupsDialog({
         <div className="dialog-fields">
           {member.role === "admin" && (
             <p className="help">
-              管理者不受群組限制，加入與否都能使用全部資源。
+              管理者可使用全部專案資源。使用團隊 Agent 仍須加入發布群組。
             </p>
           )}
+          <p className="help">
+            若移除群組導致成員失去權限，執行中、待核准和排隊中的任務會停止。
+          </p>
           {groups.length > 0 ? (
             <GroupChecklist
               groups={groups}

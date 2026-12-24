@@ -94,6 +94,14 @@ class Access:
     knowledge: frozenset[str] | None = None
     skills: frozenset[str] | None = None
 
+    def covers(self, previous: "Access") -> bool:
+        """群組授權是否仍包含原本的全部資源。模型另由中台管控。"""
+        for kind in KINDS:
+            current, old = getattr(self, kind), getattr(previous, kind)
+            if current is not None and (old is None or not old <= current):
+                return False
+        return True
+
     @property
     def unrestricted(self) -> bool:
         """每一類都是全部。"""
@@ -346,6 +354,16 @@ class GroupStore:
             for item in self.list_groups()
             if item.builtin or user_id in item.members
         ]
+
+    def identifiers_for(self, user_id: str) -> frozenset[str]:
+        """Ontology 只需要本人的群組識別碼與名稱。"""
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT id,name FROM access_groups WHERE id = ? OR id IN "
+                "(SELECT group_id FROM group_members WHERE user_id = ?)",
+                (EVERYONE_ID, user_id),
+            )
+            return frozenset(value for row in rows for value in row)
 
     def access_for(self, user: accounts_lib.User) -> Access:
         """這個人可以使用的資源：所屬群組的聯集；管理者不受限制。"""

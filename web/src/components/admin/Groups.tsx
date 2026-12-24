@@ -93,7 +93,7 @@ export function Groups() {
           <p className="lead">
             決定每位成員可以使用哪些
             agent、工具與知識庫。每位成員都屬於「所有人」，
-            加入其他群組後，能用的是這些群組加起來；管理者不受限制。模型、額度與限流由模型中台（LiteLLM）管理。
+            加入其他群組後，能用的是這些群組加起來。模型、額度與限流由模型中台（LiteLLM）管理。
           </p>
         </div>
         <button
@@ -338,6 +338,9 @@ function GroupEditor({
             ? "每位成員都自動屬於這個群組。這裡開放的資源，所有成員都能用。"
             : "勾選這個群組可以使用的資源，再把成員加進來。"}
         </p>
+        <p className="help">
+          縮減有效權限會停止受影響成員與應用的任務，包含執行中、待核准和排隊中的任務。已送出的操作無法撤回。
+        </p>
       </div>
 
       <div className="dialog-fields">
@@ -430,7 +433,7 @@ function GroupEditor({
             }}
             onClose={() => setDeleting(false)}
           >
-            群組裡的成員不會被刪除，只是不再擁有這個群組開放的資源。
+            刪除後會保留成員帳號。失去權限的成員與應用會停止執行中、待核准和排隊中的任務。已送出的操作無法撤回。
           </ConfirmDialog>,
           document.body,
         )}
@@ -537,7 +540,8 @@ function MemberPicker({
     <fieldset className="model-choices access-field">
       <legend>成員</legend>
       <div className="help">
-        已加入 {value.length} 位。管理者不受群組限制，加入與否都能使用全部資源。
+        已加入 {value.length} 位。管理者可使用全部專案資源。使用團隊 Agent
+        仍須加入發布群組。
       </div>
       <ul className="model-choices-list">
         {members.map((member) => (

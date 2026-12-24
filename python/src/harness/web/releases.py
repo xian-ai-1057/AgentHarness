@@ -94,6 +94,7 @@ def fingerprint(item: tools.Tool, url: str | None = None) -> str:
 @dataclasses.dataclass(frozen=True)
 class Snapshot(UserAgent):
     manifest: Manifest | None = None
+    audience: str | None = None
 
     def allows(
         self, source: str, item: tools.Tool, url: str | None = None
@@ -137,6 +138,7 @@ def _published(row: sqlite3.Row) -> UserAgent:
     return dataclasses.replace(
         item,
         id="team-" + row["id"],
+        audience=row["group_id"],
         owner_id="",
         name=f"{item.name} · v{row['version']}",
     )

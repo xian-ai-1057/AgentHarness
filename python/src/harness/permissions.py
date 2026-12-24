@@ -50,6 +50,11 @@ class Permissions:
             raise ValueError(f"權限模式必須是 {MODES} 之一：{self.mode}")
 
 
+def denied(permissions: Permissions, target: tools_lib.Tool) -> bool:
+    """只複查即時拒絕規則，不重讀允許清單或觸發核准。"""
+    return _matches(target.name, permissions.deny)
+
+
 def check(permissions: Permissions, target: tools_lib.Tool) -> str:
     """判斷一個工具能不能執行（不詢問使用者）。
 
@@ -60,7 +65,7 @@ def check(permissions: Permissions, target: tools_lib.Tool) -> str:
     Returns:
         "allow"、"deny" 或 "ask"。
     """
-    if _matches(target.name, permissions.deny):
+    if denied(permissions, target):
         return "deny"
     if target.force_approval:
         return "deny" if permissions.mode == "dontAsk" else "ask"

@@ -828,6 +828,9 @@ async def _execute_calls(
         if call.id in rejected:
             return rejected[call.id]
         target = toolbox.tools[call.name]
+        # 等候同批核准或排程時可能已撤權。派送前只複查拒絕規則，不重複詢問。
+        if permissions_lib.denied(options.permissions, target):
+            return _error(call, "工具權限已撤銷")
         return await _execute(call, target, options.hooks, context)
 
     return list(await asyncio.gather(*(execute(call) for call in calls)))
